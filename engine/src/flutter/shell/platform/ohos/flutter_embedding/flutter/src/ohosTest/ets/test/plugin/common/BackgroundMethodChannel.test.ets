@@ -300,4 +300,14 @@ export default function backgroundMethodChannelTest() {
       expect(result.errorDetails).assertEqual('detail info');
     });
   });
+
+  describe('BackgroundMethodChannel.resizeChannelBuffer', () => {
+    it('forwards a resize control message on the channel-buffers channel', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new BackgroundMethodChannel(messenger, 'bg_method_resize', codec);
+      channel.resizeChannelBuffer(4);
+      expect(messenger.sendChannel).assertEqual('dev.flutter/channel-buffers');
+      expect(messenger.sendMessage).not().assertNull();
+    });
+  });
 }

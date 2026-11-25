@@ -24,6 +24,8 @@ import TextInputChannel from '../../../../../main/ets/embedding/engine/systemcha
 import { TextEditState } from '../../../../../main/ets/embedding/engine/systemchannels/TextInputChannel';
 import DartExecutor from '../../../../../main/ets/embedding/engine/dart/DartExecutor';
 import FlutterNapi from '../../../../../main/ets/embedding/engine/FlutterNapi';
+import KeyEventChannel, { EventResponseHandler, SimulateKeyEvent } from '../../../../../main/ets/embedding/engine/systemchannels/KeyEventChannel';
+import { PasteboardUtils } from '../../../../../main/ets/util/PasteboardUtils';
 import { KeyCode } from '@kit.InputKit';
 
 class TestWatcher implements EditingStateWatcher {
@@ -60,6 +62,23 @@ class TestRange implements inputMethod.Range {
     this.start = start;
     this.end = end;
   }
+}
+
+class RecordingKeyEventChannel {
+  events: Array<SimulateKeyEvent> = new Array<SimulateKeyEvent>();
+  keyUpValues: Array<boolean> = new Array<boolean>();
+  responses: Array<EventResponseHandler> = new Array<EventResponseHandler>();
+
+  simulateSendFlutterKeyEvent(event: SimulateKeyEvent, isKeyUp: boolean,
+    response: EventResponseHandler): void {
+    this.events.push(event);
+    this.keyUpValues.push(isKeyUp);
+    this.responses.push(response);
+  }
+}
+
+function sleep(time: number): Promise<void> {
+  return new Promise<void>((resolve: Function) => setTimeout(resolve, time));
 }
 
 export default function ListenableEditingStateTest() {
@@ -1660,4 +1679,100 @@ export default function ListenableEditingStateTest() {
       expect(s.getStringCache()).assertEqual('aXYef');
     });
     })
+
+  describe('ListenableEditingState.covSupplement', () => {
+    it('null listener collections return after applying text changes', 0, () => {
+      const preview = new ListenableEditingState(null, 0, undefined);
+      (preview as Any).mListeners = null;
+      preview.handleInsertPreviewTextEvent('p', new TestRange(0, 0));
+      expect(preview.getStringCache()).assertEqual('p');
+
+      const inserted = new ListenableEditingState(null, 0, undefined);
+      (inserted as Any).mListeners = null;
+      inserted.handleInsertTextEvent('i');
+      expect(inserted.getStringCache()).assertEqual('i');
+
+      const newline = new ListenableEditingState(null, 0, undefined);
+      (newline as Any).mListeners = null;
+      newline.handleNewlineEvent();
+      expect(newline.getStringCache()).assertEqual('\n');
+    });
+
+    it('listener callback guards cover batch add and remove paths', 0, () => {
+      const state = new ListenableEditingState(null, 0, undefined);
+      const watcher = new TestWatcher();
+      (state as Any).mChangeNotificationDepth = 1;
+      state.beginBatchEdit();
+      state.addEditingStateListener(watcher);
+      state.removeEditingStateListener(watcher);
+      expect(watcher.callCount).assertEqual(0);
+    });
+
+    it('unknown cursor movement and extend actions are ignored', 0, () => {
+      const state = new ListenableEditingState(null, 0, undefined);
+      state.setStringCache('abc');
+      state.setSelectionStart(1);
+      state.setSelectionEnd(1);
+      state.handleMoveCursorEvent(999 as Any as inputMethod.Direction);
+      state.handleSelectByMovementEvent(new TestMovement(999 as Any as inputMethod.Direction));
+      state.handleExtendActionEvent(999 as Any as inputMethod.ExtendAction);
+      expect(state.getStringCache()).assertEqual('abc');
+      expect(state.getSelectionStart()).assertEqual(1);
+      expect(state.getSelectionEnd()).assertEqual(1);
+    });
+
+    it('left and right movement collapse an existing selection', 0, () => {
+      const state = new ListenableEditingState(null, 0, undefined);
+      const watcher = new TestWatcher();
+      state.addEditingStateListener(watcher);
+      state.setStringCache('abcd');
+      state.setSelectionStart(1);
+      state.setSelectionEnd(3);
+      state.handleMoveCursorEvent(inputMethod.Direction.CURSOR_LEFT);
+      expect(state.getSelectionStart()).assertEqual(1);
+      expect(state.getSelectionEnd()).assertEqual(1);
+
+      state.setSelectionStart(1);
+      state.setSelectionEnd(3);
+      state.handleMoveCursorEvent(inputMethod.Direction.CURSOR_RIGHT);
+      expect(state.getSelectionStart()).assertEqual(3);
+      expect(state.getSelectionEnd()).assertEqual(3);
+      expect(watcher.selChanged).assertEqual(true);
+    });
+
+    it('paste completion inserts resolved text and restores the global accessor', 0,
+      async (done: Function) => {
+        const state = new ListenableEditingState(null, 0, undefined);
+        state.setStringCache('ab');
+        state.setSelectionStart(1);
+        state.setSelectionEnd(1);
+        const pasteboardClass: Any = PasteboardUtils as Any;
+        const original: Any = pasteboardClass.getPasteDataAsync;
+        pasteboardClass.getPasteDataAsync = (): Promise<string> => Promise.resolve('Z');
+        try {
+          state.handleExtendActionEvent(inputMethod.ExtendAction.PASTE);
+          await sleep(0);
+          expect(state.getStringCache()).assertEqual('aZb');
+          expect(state.getSelectionStart()).assertEqual(2);
+          expect(state.getSelectionEnd()).assertEqual(2);
+        } finally {
+          pasteboardClass.getPasteDataAsync = original;
+        }
+        expect(pasteboardClass.getPasteDataAsync === original).assertEqual(true);
+        done();
+      });
+
+    it('unknown simulated direction sends unknown key and accepts callbacks', 0, () => {
+      const channel = new RecordingKeyEventChannel();
+      const state = new ListenableEditingState(null, 0, channel as Any as KeyEventChannel);
+      (state as Any).simulateHardwareCursorMovement(999 as Any as inputMethod.Direction, false);
+      expect(channel.events.length).assertEqual(2);
+      expect(channel.events[0].keyCode).assertEqual(KeyCode.KEYCODE_UNKNOWN);
+      expect(channel.keyUpValues[0]).assertEqual(false);
+      expect(channel.keyUpValues[1]).assertEqual(true);
+      expect(channel.responses.length).assertEqual(2);
+      channel.responses[0].onFrameworkResponse(true);
+      channel.responses[1].onFrameworkResponse(false);
+    });
+  });
 }

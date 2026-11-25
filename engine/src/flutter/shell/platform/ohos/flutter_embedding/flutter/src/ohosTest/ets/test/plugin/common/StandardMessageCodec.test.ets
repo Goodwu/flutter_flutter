@@ -7,6 +7,8 @@
 import { describe, it, expect, Level } from '@ohos/hypium';
 import Any from '../../../../../main/ets/plugin/common/Any';
 import StandardMessageCodec from '../../../../../main/ets/plugin/common/StandardMessageCodec';
+import { ByteBuffer } from '../../../../../main/ets/util/ByteBuffer';
+import HashMap from '@ohos.util.HashMap';
 
 export default function standardMessageCodecTest() {
   const codec = StandardMessageCodec.INSTANCE;
@@ -213,6 +215,102 @@ export default function standardMessageCodecTest() {
         threw = true;
       }
       expect(threw).assertEqual(true);
+    });
+
+    it('rejects an unknown type tag', Level.LEVEL1, () => {
+      let message = '';
+      const buffer = new ArrayBuffer(1);
+      new Uint8Array(buffer)[0] = 255;
+      try {
+        codec.decodeMessage(buffer);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).assertContain('Message corrupted, type=255');
+    });
+  });
+
+  describe('StandardMessageCodec.numericBoundaries', () => {
+    it('round-trips an integer number as int64', Level.LEVEL1, () => {
+      const original = 0x80000000;
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded).assertEqual(original);
+    });
+
+    it('round-trips an integer number outside the safe range as float64', Level.LEVEL1, () => {
+      const original = Number.MAX_SAFE_INTEGER * 2;
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded).assertEqual(original);
+    });
+
+    it('keeps an int64 bigint outside the safe number range as bigint', Level.LEVEL1, () => {
+      const original = BigInt(Number.MAX_SAFE_INTEGER) + BigInt(2);
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded).assertEqual(original);
+    });
+  });
+
+  describe('StandardMessageCodec.circularReferences', () => {
+    it('encodes a circular array reference as null', Level.LEVEL1, () => {
+      const original: Array<Any> = new Array<Any>();
+      original.push(original);
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded.length).assertEqual(1);
+      expect(decoded[0]).assertNull();
+    });
+
+    it('encodes a circular Map reference as null', Level.LEVEL1, () => {
+      const original: Map<string, Any> = new Map<string, Any>();
+      original.set('self', original);
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded.size).assertEqual(1);
+      expect(decoded.get('self')).assertNull();
+    });
+
+    it('encodes a circular HashMap reference as null', Level.LEVEL1, () => {
+      const original: HashMap<string, Any> = new HashMap<string, Any>();
+      original.set('self', original);
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded.size).assertEqual(1);
+      expect(decoded.get('self')).assertNull();
+    });
+
+    it('encodes a circular plain object reference as null', Level.LEVEL1, () => {
+      const original: Any = {};
+      original.self = original;
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded.get('self')).assertNull();
+    });
+  });
+
+  describe('StandardMessageCodec.containerAndSizeSupport', () => {
+    it('round-trips a HashMap', Level.LEVEL1, () => {
+      const original: HashMap<string, Any> = new HashMap<string, Any>();
+      original.set('answer', 42);
+      original.set('label', 'hash');
+      const decoded: Any = codec.decodeMessage(codec.encodeMessage(original));
+      expect(decoded.size).assertEqual(2);
+      expect(decoded.get('answer')).assertEqual(42);
+      expect(decoded.get('label')).assertEqual('hash');
+    });
+
+    it('writes and reads a uint32 encoded size', Level.LEVEL1, () => {
+      const stream = ByteBuffer.from(new ArrayBuffer(8));
+      codec.writeSize(stream, 0x10000);
+      stream.reset();
+      expect(codec.readSize(stream)).assertEqual(0x10000);
+    });
+
+    it('rethrows unsupported values and resets the visited state', Level.LEVEL1, () => {
+      const unsupported: Any = (): void => {};
+      let message = '';
+      try {
+        codec.encodeMessage(unsupported);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).assertContain('Unsupported value');
+      expect(codec.decodeMessage(codec.encodeMessage('after error'))).assertEqual('after error');
     });
   });
 }

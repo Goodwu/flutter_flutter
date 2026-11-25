@@ -13,11 +13,203 @@
  * limitations under the License.
  */
 import { describe, expect, it } from '@ohos/hypium';
-import { Want } from '@kit.AbilityKit';
+import { ConfigurationConstant, Want } from '@kit.AbilityKit';
 import FlutterEngine from '../../../../../main/ets/embedding/engine/FlutterEngine';
+import FlutterEngineCache from '../../../../../main/ets/embedding/engine/FlutterEngineCache';
 import { FlutterPlugin, FlutterPluginBinding } from '../../../../../main/ets/embedding/engine/plugins/FlutterPlugin';
 import Any from '../../../../../main/ets/plugin/common/Any';
 import FlutterEntry from '../../../../../main/ets/embedding/ohos/FlutterEntry';
+
+class EntryNapiFake {
+  fontWeights: Array<number> = new Array<number>();
+  qosLevels: Array<number> = new Array<number>();
+
+  setFontWeightScale(scale: number): void {
+    this.fontWeights.push(scale);
+  }
+
+  SetQosOnLowMemory(level: number): void {
+    this.qosLevels.push(level);
+  }
+}
+
+class EntrySettingsMessageFake {
+  sendCount: number = 0;
+  brightness: Any = null;
+  textScale: number = 0;
+
+  setNativeSpellCheckServiceDefined(_value: boolean): EntrySettingsMessageFake {
+    return this;
+  }
+
+  setBrieflyShowPassword(_value: boolean): EntrySettingsMessageFake {
+    return this;
+  }
+
+  setAlwaysUse24HourFormat(_value: boolean): EntrySettingsMessageFake {
+    return this;
+  }
+
+  setPlatformBrightness(value: Any): EntrySettingsMessageFake {
+    this.brightness = value;
+    return this;
+  }
+
+  setTextScaleFactor(value: number): EntrySettingsMessageFake {
+    this.textScale = value;
+    return this;
+  }
+
+  send(): void {
+    this.sendCount += 1;
+  }
+}
+
+class EntrySettingsChannelFake {
+  message: EntrySettingsMessageFake = new EntrySettingsMessageFake();
+
+  startMessage(): EntrySettingsMessageFake {
+    return this.message;
+  }
+}
+
+class EntryLocalizationFake {
+  sendCount: number = 0;
+
+  sendLocaleToFlutter(): void {
+    this.sendCount += 1;
+  }
+}
+
+class EntryEngineFake {
+  settings: EntrySettingsChannelFake = new EntrySettingsChannelFake();
+  localization: EntryLocalizationFake = new EntryLocalizationFake();
+
+  getSettingsChannel(): EntrySettingsChannelFake {
+    return this.settings;
+  }
+
+  getLocalizationPlugin(): EntryLocalizationFake {
+    return this.localization;
+  }
+}
+
+class EntryDelegateFake {
+  flutterEngine: Any = null;
+  napi: EntryNapiFake = new EntryNapiFake();
+  detachCount: number = 0;
+  releaseCount: number = 0;
+  showCount: number = 0;
+  reloadCount: number = 0;
+  colorMode: Any = null;
+
+  getFlutterNapi(): EntryNapiFake {
+    return this.napi;
+  }
+
+  isFlutterEngineFromHost(): boolean {
+    return false;
+  }
+
+  onCheckAndReloadFont(): void {
+    this.reloadCount += 1;
+  }
+
+  changeColorMode(mode: Any): void {
+    this.colorMode = mode;
+  }
+
+  onDetach(): void {
+    this.detachCount += 1;
+  }
+
+  release(): void {
+    this.releaseCount += 1;
+  }
+
+  onShow(): void {
+    this.showCount += 1;
+  }
+}
+
+class EntryApplicationContextFake {
+  callback: Any = null;
+  throwOnOn: boolean = false;
+  throwOnOff: boolean = false;
+  emitOffError: boolean = false;
+  offCount: number = 0;
+
+  on(_event: string, callback: Any): number {
+    if (this.throwOnOn) {
+      throw new Error('environment-on-failed');
+    }
+    this.callback = callback;
+    return 91;
+  }
+
+  off(_event: string, _callbackId: number | undefined, callback: Function): void {
+    this.offCount += 1;
+    if (this.throwOnOff) {
+      throw new Error('environment-off-failed');
+    }
+    if (this.emitOffError) {
+      callback({ code: 1 } as Any, '');
+    }
+  }
+}
+
+class EntryAbilityContextFake {
+  application: EntryApplicationContextFake;
+
+  constructor(application: EntryApplicationContextFake) {
+    this.application = application;
+  }
+
+  getApplicationContext(): EntryApplicationContextFake {
+    return this.application;
+  }
+}
+
+class EntryUIAbilityFake {
+  context: EntryAbilityContextFake;
+
+  constructor(application: EntryApplicationContextFake) {
+    this.context = new EntryAbilityContextFake(application);
+  }
+}
+
+class EntryStageFake {
+  offCount: number = 0;
+  throwOnOff: boolean = false;
+
+  off(_event: string, _callback: Function): void {
+    this.offCount += 1;
+    if (this.throwOnOff) {
+      throw new Error('stage-off-failed');
+    }
+  }
+}
+
+class EntryViewFake {
+  destroyCount: number = 0;
+
+  onDestroy(): void {
+    this.destroyCount += 1;
+  }
+}
+
+class EntryConfiguratorFake {
+  configureCount: number = 0;
+  cleanupCount: number = 0;
+
+  configureFlutterEngine(_engine: Any): void {
+    this.configureCount += 1;
+  }
+
+  cleanUpFlutterEngine(_engine: Any): void {
+    this.cleanupCount += 1;
+  }
+}
 
 function sleep(time: number): Promise<void> {
   return new Promise<void>((resolve: Function) => setTimeout(resolve, time));
@@ -442,6 +634,114 @@ export default function FlutterEntryTest() {
       expect(stored !== undefined).assertEqual(true);
       expect(stored).assertEqual(fake as Any);
     })
+  });
+
+  describe('FlutterEntry.environmentAndLifecycleCoverage', () => {
+    it('environment callbacks forward configuration and memory state', 0, () => {
+      const entry: Any = new FlutterEntry(getContext());
+      const application = new EntryApplicationContextFake();
+      const engine = new EntryEngineFake();
+      const delegate = new EntryDelegateFake();
+      delegate.flutterEngine = engine;
+      entry.uiAbility = new EntryUIAbilityFake(application);
+      entry.delegate = delegate;
+
+      entry.registerEnvironmentCallback();
+      expect(entry.callbackId).assertEqual(91);
+      expect(application.callback !== null).assertEqual(true);
+      const config: Any = {
+        colorMode: ConfigurationConstant.ColorMode.COLOR_MODE_DARK,
+        fontSizeScale: undefined,
+        fontWeightScale: 1.25,
+        language: 'zh-CN'
+      };
+      application.callback.onConfigurationUpdated(config);
+      application.callback.onMemoryLevel(2);
+
+      expect(engine.settings.message.sendCount).assertEqual(1);
+      expect(engine.settings.message.textScale).assertEqual(1.0);
+      expect(engine.localization.sendCount).assertEqual(1);
+      expect(delegate.napi.fontWeights.length).assertEqual(1);
+      expect(delegate.napi.fontWeights[0]).assertEqual(1.25);
+      expect(delegate.napi.qosLevels.length).assertEqual(1);
+      expect(delegate.napi.qosLevels[0]).assertEqual(2);
+      expect(delegate.reloadCount).assertEqual(1);
+      expect(delegate.colorMode).assertEqual(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+
+      application.emitOffError = true;
+      entry.unregisterEnvironmentCallback();
+      expect(application.offCount).assertEqual(1);
+    });
+
+    it('environment registration and removal contain API failures', 0, () => {
+      const entry: Any = new FlutterEntry(getContext());
+      const application = new EntryApplicationContextFake();
+      entry.uiAbility = new EntryUIAbilityFake(application);
+      application.throwOnOn = true;
+      entry.registerEnvironmentCallback();
+      expect(application.callback).assertNull();
+
+      application.throwOnOff = true;
+      entry.unregisterEnvironmentCallback();
+      expect(application.offCount).assertEqual(1);
+    });
+
+    it('disappearance cleans up after stage failure and page methods use delegate', 0, () => {
+      const entry: Any = new FlutterEntry(getContext());
+      const application = new EntryApplicationContextFake();
+      const stage = new EntryStageFake();
+      const view = new EntryViewFake();
+      const delegate = new EntryDelegateFake();
+      stage.throwOnOff = true;
+      entry.uiAbility = new EntryUIAbilityFake(application);
+      entry.windowStage = stage;
+      entry.flutterView = view;
+      entry.delegate = delegate;
+
+      entry.aboutToDisappear();
+      expect(stage.offCount).assertEqual(1);
+      expect(view.destroyCount).assertEqual(1);
+      expect(entry.flutterView).assertNull();
+      expect(delegate.detachCount).assertEqual(1);
+      expect(delegate.releaseCount).assertEqual(1);
+
+      entry.onPageShow();
+      entry.detachFromFlutterEngine();
+      expect(delegate.showCount).assertEqual(1);
+      expect(delegate.detachCount).assertEqual(2);
+    });
+
+    it('truthy attach parameter cached engine and configurator use explicit paths', 0, () => {
+      const params: Record<string, Object> = { 'should_attach_engine_to_ability': true };
+      const entry: Any = new FlutterEntry(getContext(), params);
+      expect(entry.shouldAttachEngineToAbility()).assertEqual(true);
+
+      const marker = new EntryEngineFake();
+      const delegate = new EntryDelegateFake();
+      delegate.flutterEngine = marker;
+      entry.delegate = delegate;
+      const cache = FlutterEngineCache.getInstance();
+      const id = 'entry_cov_cached_engine';
+      const previous: Any = cache.get(id);
+      cache.put(id, marker as Any as FlutterEngine);
+      try {
+        expect(entry.shouldDestroyEngineWithHost()).assertEqual(false);
+      } finally {
+        if (previous === null) {
+          cache.remove(id);
+        } else {
+          cache.put(id, previous);
+        }
+      }
+
+      const configurator = new EntryConfiguratorFake();
+      entry.setFlutterEngineConfigurator(configurator);
+      entry.configureFlutterEngine(marker as Any as FlutterEngine);
+      entry.cleanUpFlutterEngine(marker as Any as FlutterEngine);
+      expect(configurator.configureCount).assertEqual(1);
+      expect(configurator.cleanupCount).assertEqual(1);
+      expect(cache.get(id) === previous).assertEqual(true);
+    });
   });
 }
 

@@ -143,8 +143,7 @@ import flutterWindowHostTest from './embedding/ohos/windowing/FlutterWindowHost.
 import dialogWindowHostTest from './embedding/ohos/windowing/DialogWindowHost.test';
 import tooltipWindowHostTest from './embedding/ohos/windowing/TooltipWindowHost.test';
 import popupWindowHostTest from './embedding/ohos/windowing/PopupWindowHost.test';
-// Disabled: RegularWindowHost.test targets the unlanded resolveWindow/
-// viewAbilities refactor and lacks its export-default wrapper (.ets.disabled).
+import regularWindowHostTest from './embedding/ohos/windowing/RegularWindowHost.test';
 import flutterViewTest from './view/FlutterView.test';
 import CoverageTeardownTest from './CoverageTeardown.test';
 import dynamicViewTest from './view/DynamicView/dynamicView.test';
@@ -277,6 +276,7 @@ export default function testsuite() {
   dialogWindowHostTest();
   tooltipWindowHostTest();
   popupWindowHostTest();
+  regularWindowHostTest();
   flutterViewTest();
   CoverageTeardownTest();
   dynamicViewTest();

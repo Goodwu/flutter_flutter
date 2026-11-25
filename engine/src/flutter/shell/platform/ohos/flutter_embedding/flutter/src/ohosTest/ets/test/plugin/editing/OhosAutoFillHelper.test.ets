@@ -6,10 +6,14 @@
 
 import { describe, it, expect, Level } from '@ohos/hypium';
 import { inputMethod } from '@kit.IMEKit';
+import { autoFillManager } from '@kit.AbilityKit';
+import common from '@ohos.app.ability.common';
+import deviceInfo from '@ohos.deviceInfo';
 import Any from '../../../../../main/ets/plugin/common/Any';
 import { Autofill, Configuration, InputType, TextEditState } from '../../../../../main/ets/embedding/engine/systemchannels/TextInputChannel';
 import { PointerDeviceKind } from '../../../../../main/ets/embedding/ohos/OhosTouchProcessor';
 import {
+  AUTOFILL_SUPPORT_API,
   AutoFillFieldRect,
   AutoFillHostInfo,
   OhosAutoFillHelper,
@@ -68,6 +72,30 @@ function makePageNode(id: number, type: number, value: string, focused: boolean 
     rect: { left: 0, top: 0, width: 100, height: 40 },
     isFocus: focused,
   };
+}
+
+class FakeAbilityInfo {
+  moduleName: string;
+  name: string;
+
+  constructor(moduleName: string, name: string) {
+    this.moduleName = moduleName;
+    this.name = name;
+  }
+}
+
+class FakeAbilityContext {
+  abilityInfo: FakeAbilityInfo | null | undefined;
+
+  constructor(abilityInfo: FakeAbilityInfo | null | undefined) {
+    this.abilityInfo = abilityInfo;
+  }
+}
+
+class ThrowingAbilityContext {
+  get abilityInfo(): FakeAbilityInfo {
+    throw new Error('abilityInfo unavailable');
+  }
 }
 
 export default function ohosAutoFillHelperTest() {
@@ -490,6 +518,165 @@ export default function ohosAutoFillHelperTest() {
       const vd: OhosViewData = makeViewData(new Array<OhosPageNodeInfo>());
       const m: Map<number, string> = OhosAutoFillHelper.parseFillResult(vd as Any);
       expect(m.size).assertEqual(0);
+    });
+  });
+
+  describe('OhosAutoFillHelper.hostInfo.purePaths', () => {
+    it('validates cached bundle and short circuits loadHostInfo', Level.LEVEL1, async () => {
+      const helper: Any = OhosAutoFillHelper as Any;
+      const originalCache: Any = helper.hostInfoCache;
+      try {
+        const emptyBundle: AutoFillHostInfo = makeHostInfo();
+        emptyBundle.bundleName = '';
+        helper.hostInfoCache = emptyBundle;
+        expect(OhosAutoFillHelper.getCachedHostInfo()).assertEqual(null);
+
+        const cached: AutoFillHostInfo = makeHostInfo();
+        helper.hostInfoCache = cached;
+        const loaded: AutoFillHostInfo = await OhosAutoFillHelper.loadHostInfo();
+        expect(loaded === cached).assertEqual(true);
+      } finally {
+        helper.hostInfoCache = originalCache;
+      }
+    });
+
+    it('updates ability names and contains invalid contexts', Level.LEVEL1, () => {
+      const helper: Any = OhosAutoFillHelper as Any;
+      const originalCache: Any = helper.hostInfoCache;
+      try {
+        helper.hostInfoCache = makeHostInfo();
+        const context = new FakeAbilityContext(new FakeAbilityInfo('feature', 'SecondAbility'));
+        OhosAutoFillHelper.setHostAbilityContext(context as Any as common.UIAbilityContext);
+        expect(OhosAutoFillHelper.getCachedHostInfo()).assertEqual(null);
+
+        const emptyNames = new FakeAbilityContext(new FakeAbilityInfo('', ''));
+        OhosAutoFillHelper.setHostAbilityContext(emptyNames as Any as common.UIAbilityContext);
+        const missingInfo = new FakeAbilityContext(null);
+        OhosAutoFillHelper.setHostAbilityContext(missingInfo as Any as common.UIAbilityContext);
+        OhosAutoFillHelper.setHostAbilityContext(new ThrowingAbilityContext() as Any as common.UIAbilityContext);
+      } finally {
+        const defaults = new FakeAbilityContext(new FakeAbilityInfo('entry', 'EntryAbility'));
+        OhosAutoFillHelper.setHostAbilityContext(defaults as Any as common.UIAbilityContext);
+        helper.hostInfoCache = originalCache;
+      }
+    });
+  });
+
+  describe('OhosAutoFillHelper.viewData.purePaths', () => {
+    it('uses hintText for tag and placeholder when hints are empty', Level.LEVEL1, () => {
+      const cfg: Configuration = makeConfig(makeAutofill('u', new Array<string>(), 'value', 'Account label'));
+      const ids: Map<string, number> = new Map<string, number>();
+      ids.set('u', 4);
+      const vd: OhosViewData = OhosAutoFillHelper.buildViewData(makeHostInfo(), cfg, ids, null, null);
+      expect(vd.pageNodeInfos[0].tag).assertEqual('Account label');
+      expect(vd.pageNodeInfos[0].placeholder).assertEqual('Account label');
+    });
+
+    it('prefers stored field rect and reuses focused rect for other fields', Level.LEVEL1, () => {
+      const user: Configuration = makeConfig(makeAutofill('u', new Array<string>('username'), 'alice'));
+      const password: Configuration = makeConfig(makeAutofill('p', new Array<string>('password'), 'secret'));
+      const cfg: Configuration = makeConfig(user.autofill, new Array<Configuration>(user, password));
+      const ids: Map<string, number> = new Map<string, number>();
+      ids.set('u', 0);
+      ids.set('p', 1);
+      const fieldRects: Map<string, AutoFillFieldRect> = new Map<string, AutoFillFieldRect>();
+      fieldRects.set('u', makeRect(1, 2, 30, 40));
+      const focusedRect: AutoFillFieldRect = makeRect(10, 20, 100, 50);
+
+      const vd: OhosViewData = OhosAutoFillHelper.buildViewData(
+        makeHostInfo(), cfg, ids, focusedRect, null, fieldRects);
+
+      expect(vd.pageNodeInfos[0].rect.left).assertEqual(1);
+      expect(vd.pageNodeInfos[0].rect.width).assertEqual(30);
+      expect(vd.pageNodeInfos[1].rect.left).assertEqual(10);
+      expect(vd.pageNodeInfos[1].rect.width).assertEqual(100);
+    });
+
+    it('keeps empty save values and counts them without throwing', Level.LEVEL1, () => {
+      const configs: Map<string, Configuration> = new Map<string, Configuration>();
+      configs.set('u', makeConfig(makeAutofill('u', new Array<string>('username'), '')));
+      const ids: Map<string, number> = new Map<string, number>();
+      ids.set('u', 0);
+      const vd: OhosViewData = OhosAutoFillHelper.buildViewDataForSave(
+        makeHostInfo(), configs, new Map<string, string>(), ids, 'u', null, null);
+      expect(vd.pageNodeInfos.length).assertEqual(1);
+      expect(vd.pageNodeInfos[0].value).assertEqual('');
+    });
+
+    it('converts all view data fields to manager payloads', Level.LEVEL1, () => {
+      const helper: Any = OhosAutoFillHelper as Any;
+      const nodes: Array<OhosPageNodeInfo> = new Array<OhosPageNodeInfo>(
+        makePageNode(7, 2, 'alice', true),
+        makePageNode(8, 1, 'secret'),
+      );
+      const vd: OhosViewData = makeViewData(nodes);
+      vd.isUserSelected = true;
+      vd.isOtherAccount = true;
+
+      const converted: Any = helper.toManagerViewData(vd);
+
+      expect(converted.bundleName).assertEqual(vd.bundleName);
+      expect(converted.moduleName).assertEqual(vd.moduleName);
+      expect(converted.abilityName).assertEqual(vd.abilityName);
+      expect(converted.pageUrl).assertEqual(vd.pageUrl);
+      expect(converted.pageNodeInfos.length).assertEqual(2);
+      expect(converted.pageNodeInfos[0].id).assertEqual(7);
+      expect(converted.pageNodeInfos[0].autoFillType).assertEqual(2);
+      expect(converted.pageNodeInfos[0].value).assertEqual('alice');
+      expect(converted.pageNodeInfos[0].isFocus).assertEqual(true);
+      expect(converted.pageNodeInfos[1].placeholder).assertEqual('');
+      expect(converted.pageRect === vd.pageRect).assertEqual(true);
+      expect(converted.isUserSelected).assertEqual(true);
+      expect(converted.isOtherAccount).assertEqual(true);
+    });
+
+    it('creates empty custom data for fill requests', Level.LEVEL1, () => {
+      const helper: Any = OhosAutoFillHelper as Any;
+      const customData: Any = helper.createEmptyCustomData();
+      expect(JSON.stringify(customData)).assertEqual('{"data":{}}');
+    });
+  });
+
+  describe('OhosAutoFillHelper.autoFillManagerGuards', () => {
+    it('requestAutoFill fails fast below the autofill support API', Level.LEVEL1, () => {
+      if (deviceInfo.sdkApiVersion >= AUTOFILL_SUPPORT_API) {
+        // On API 26+ the request reaches the real fill manager and needs a
+        // valid UIContext; that flow belongs to dedicated device suites.
+        console.info('requestAutoFill guard case skipped: API ' +
+          deviceInfo.sdkApiVersion + ' is at or above ' + AUTOFILL_SUPPORT_API);
+        return;
+      }
+      // Below the support API the guard reports failure through onFailure
+      // instead of touching the fill manager.
+      let successCalls = 0;
+      let failureCode = 0;
+      OhosAutoFillHelper.requestAutoFill(null as Any as UIContext,
+        makeViewData([]),
+        0,
+        (_values: Map<number, string>): void => { successCalls++; },
+        (errCode: number): void => { failureCode = errCode; });
+      expect(successCalls).assertEqual(0);
+      expect(failureCode).assertEqual(-1);
+    });
+
+    it('requestAutoSave fails fast below the autofill support API', Level.LEVEL1, () => {
+      if (deviceInfo.sdkApiVersion >= AUTOFILL_SUPPORT_API) {
+        // On API 26+ the save request reaches the real save manager; every
+        // failure path still calls onFailure, but the guard branch itself is
+        // only exercised below the support API.
+        console.info('requestAutoSave guard case skipped: API ' +
+          deviceInfo.sdkApiVersion + ' is at or above ' + AUTOFILL_SUPPORT_API);
+        return;
+      }
+      let successCalls = 0;
+      let failureCalls = 0;
+      const napiCallback: autoFillManager.AutoSaveCallback = {
+        onSuccess: (): void => { successCalls++; },
+        onFailure: (): void => { failureCalls++; }
+      };
+      OhosAutoFillHelper.requestAutoSave(null as Any as UIContext, makeViewData([]), napiCallback);
+      expect(successCalls).assertEqual(0);
+      expect(failureCalls).assertEqual(1);
     });
   });
 }

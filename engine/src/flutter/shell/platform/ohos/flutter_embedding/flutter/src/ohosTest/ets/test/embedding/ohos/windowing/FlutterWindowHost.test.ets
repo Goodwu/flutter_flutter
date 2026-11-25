@@ -9,14 +9,13 @@ import window from '@ohos.window';
 import UIAbility from '@ohos.app.ability.UIAbility';
 import { FlutterWindowHost } from
   '../../../../../../main/ets/embedding/ohos/windowing/FlutterWindowHost';
-import { WindowArchetype } from
+import { NO_PARENT_VIEW_ID, WindowArchetype } from
   '../../../../../../main/ets/embedding/ohos/windowing/WindowingUtils';
 import { WindowHostContext } from
   '../../../../../../main/ets/embedding/ohos/windowing/WindowHostContext';
 import { FlutterView } from
   '../../../../../../main/ets/view/FlutterView';
-import { FakeWindow, FakeHostContext, FakeFlutterView, regularRequest, sleep } from './Fakes';
-import { NO_PARENT_VIEW_ID, WindowConstraints } from '../../../../../../main/ets/embedding/ohos/windowing/WindowingUtils';
+import { FakeWindow, FakeHostContext, FakeFlutterView, sleep } from './Fakes';
 
 /** Concrete subclass exposing the protected lifecycle hooks. */
 class TestFlutterWindowHost extends FlutterWindowHost {
@@ -27,8 +26,9 @@ class TestFlutterWindowHost extends FlutterWindowHost {
   /** Fixed density for the densityPixels seam — deterministic on device. */
   testDpr: number = 1.0;
 
-  constructor(ctx: WindowHostContext, viewId: number, dpr: number = 1.0) {
-    super(ctx, viewId, NO_PARENT_VIEW_ID, '', WindowArchetype.REGULAR);
+  constructor(ctx: WindowHostContext, viewId: number, dpr: number = 1.0,
+    archetype: WindowArchetype = WindowArchetype.REGULAR) {
+    super(ctx, viewId, NO_PARENT_VIEW_ID, '', archetype);
     this.testDpr = dpr;
   }
 
@@ -50,6 +50,39 @@ class TestFlutterWindowHost extends FlutterWindowHost {
 
   failAttachForTest(where: string): void {
     this.failAttach(where);
+  }
+
+  abilityForTest(): UIAbility | undefined {
+    return this.ability;
+  }
+
+  decorHeightForTest(win: window.Window | undefined): number {
+    return this.getDecorHeightPx(win);
+  }
+
+  clampForTest(size: window.Size): window.Size {
+    return this.ClampToVirtualScreen(size);
+  }
+}
+
+/** Concrete host retaining the base teardown hooks. */
+class BaseHooksFlutterWindowHost extends FlutterWindowHost {
+  constructor(ctx: WindowHostContext, viewId: number) {
+    super(ctx, viewId, NO_PARENT_VIEW_ID, '', WindowArchetype.REGULAR);
+  }
+
+  async attach(): Promise<void> {
+  }
+}
+
+/** Invalid size whose property access drives the display helper catch path. */
+class ThrowingSize {
+  get width(): number {
+    throw new Error('invalid-width');
+  }
+
+  get height(): number {
+    return 0;
   }
 }
 
@@ -93,6 +126,17 @@ export default function flutterWindowHostTest() {
       expect(host.archetype).assertEqual(WindowArchetype.REGULAR);
       expect(host.requestedWidthForTest()).assertEqual(300);
       expect(host.requestedHeightForTest()).assertEqual(200);
+    });
+  });
+
+  describe('FlutterWindowHost.setAbility', () => {
+    it('stores the backing ability', Level.LEVEL0, () => {
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 50);
+      const ability = new FakeAbilityObj() as ESObject as UIAbility;
+
+      host.setAbility(ability);
+
+      expect(host.abilityForTest()).assertEqual(ability);
     });
   });
 
@@ -372,6 +416,18 @@ export default function flutterWindowHostTest() {
       expect(fake.maximizeCount).assertEqual(1);
       done();
     });
+
+    it('refuses maximize but permits restore for dialogs', Level.LEVEL0, () => {
+      const fake = new FakeWindow();
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 51, 1.0, WindowArchetype.DIALOG);
+      host.setWindow(fake as ESObject as window.Window);
+
+      host.setWindowMaximized(true);
+      host.setWindowMaximized(false);
+
+      expect(fake.maximizeCount).assertEqual(0);
+      expect(fake.restoreCount).assertEqual(1);
+    });
   });
 
   describe('FlutterWindowHost.setWindowMinimized', () => {
@@ -443,6 +499,16 @@ export default function flutterWindowHostTest() {
       await sleep(50);
       expect(fake.fullscreenArgs.length).assertEqual(1);
       done();
+    });
+
+    it('keeps dialogs out of fullscreen', Level.LEVEL0, () => {
+      const fake = new FakeWindow();
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 52, 1.0, WindowArchetype.DIALOG);
+      host.setWindow(fake as ESObject as window.Window);
+
+      host.setWindowFullscreen(true);
+
+      expect(fake.fullscreenArgs.length).assertEqual(0);
     });
   });
 
@@ -516,6 +582,54 @@ export default function flutterWindowHostTest() {
       expect(host.closeHostForCascadeCalls).assertEqual(1);
       expect(host.cascadeAbilityForTest).assertEqual(ability);
       expect(ctx.removedHosts.includes(30)).assertTrue();
+    });
+  });
+
+  describe('FlutterWindowHost.base teardown hooks', () => {
+    it('runs the base close hook during destroy', Level.LEVEL0, () => {
+      const ctx = new FakeHostContext();
+      const host = new BaseHooksFlutterWindowHost(ctx, 53);
+
+      host.destroy();
+
+      expect(ctx.removedHosts.includes(53)).assertTrue();
+    });
+
+    it('delegates cascade teardown to the base close hook', Level.LEVEL0, () => {
+      const ctx = new FakeHostContext();
+      const host = new BaseHooksFlutterWindowHost(ctx, 54);
+      const parent = new FakeAbilityObj() as ESObject as UIAbility;
+
+      host.closeForCascade(parent);
+
+      expect(ctx.removedHosts.includes(54)).assertTrue();
+      expect(ctx.deletedAbilities.includes(54)).assertTrue();
+    });
+  });
+
+  describe('FlutterWindowHost.display helpers', () => {
+    it('returns the original size when size access throws', Level.LEVEL0, () => {
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 55);
+      const invalid = new ThrowingSize();
+      const input = invalid as ESObject as window.Size;
+
+      const result = host.clampForTest(input);
+
+      expect(result).assertEqual(input);
+    });
+
+    it('returns zero decoration height without a window', Level.LEVEL0, () => {
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 56);
+
+      expect(host.decorHeightForTest(undefined)).assertEqual(0);
+    });
+
+    it('returns zero decoration height when the window query throws', Level.LEVEL0, () => {
+      const host = new TestFlutterWindowHost(new FakeHostContext(), 57);
+      const fake = new FakeWindow();
+      fake.decorHeightThrows = true;
+
+      expect(host.decorHeightForTest(fake as ESObject as window.Window)).assertEqual(0);
     });
   });
 

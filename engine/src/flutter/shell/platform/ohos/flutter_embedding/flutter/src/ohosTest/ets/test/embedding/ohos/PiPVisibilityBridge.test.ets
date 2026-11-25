@@ -6,6 +6,7 @@
 
 import { describe, it, expect, Level } from '@ohos/hypium';
 import PiPVisibilityBridge from '../../../../../main/ets/embedding/ohos/PiPVisibilityBridge';
+import Any from '../../../../../main/ets/plugin/common/Any';
 
 type PiPVisibilityListener = (visible: boolean) => void;
 
@@ -258,6 +259,28 @@ export default function piPVisibilityBridgeTest() {
         threw = true;
       }
       expect(threw).assertEqual(false);
+    });
+  });
+
+  describe('PiPVisibilityBridge.visibilityDispatch', () => {
+    it('notifies registered listeners on visibility flips and skips repeats', Level.LEVEL1, () => {
+      const bridge: PiPVisibilityBridge = PiPVisibilityBridge.getInstance();
+      const listener = makeListener();
+      bridge.register(listener.fn);
+      try {
+        (bridge as Any).updateVisibility(true);
+        expect(listener.calls.length).assertEqual(2);
+        expect(listener.calls[1]).assertEqual(true);
+        // Same value: the dispatch short-circuits without notifying.
+        (bridge as Any).updateVisibility(true);
+        expect(listener.calls.length).assertEqual(2);
+        (bridge as Any).updateVisibility(false);
+        expect(listener.calls.length).assertEqual(3);
+        expect(listener.calls[2]).assertEqual(false);
+      } finally {
+        (bridge as Any).updateVisibility(false);
+        bridge.unregister(listener.fn);
+      }
     });
   });
 }

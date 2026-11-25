@@ -6,6 +6,7 @@
 
 import window from '@ohos.window';
 import UIAbility from '@ohos.app.ability.UIAbility';
+import StartOptions from '@ohos.app.ability.StartOptions';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@ohos.base';
 import { WindowHostContext } from '../../../../../../main/ets/embedding/ohos/windowing/WindowHostContext';
@@ -16,6 +17,13 @@ import { DialogWindowCreationRequest, PopupWindowCreationRequest,
 import { NO_PARENT_VIEW_ID } from '../../../../../../main/ets/embedding/ohos/windowing/WindowingUtils';
 import { FlutterView } from '../../../../../../main/ets/view/FlutterView';
 import FlutterEngine from '../../../../../../main/ets/embedding/engine/FlutterEngine';
+import TextInputChannel from
+  '../../../../../../main/ets/embedding/engine/systemchannels/TextInputChannel';
+
+/** Error payload for callback and Promise failure injection. */
+export function fakeBusinessError(code: number): BusinessError {
+  return { code: code } as ESObject as BusinessError;
+}
 
 /** Waits for pending microtasks/promises (attach chains are async). */
 export function sleep(time: number): Promise<void> {
@@ -44,10 +52,13 @@ class WindowRequestInit {
 }
 
 export function regularRequest(width: number, height: number,
-  title: string): RegularWindowCreationRequest {
+  title: string, constraints?: WindowConstraints): RegularWindowCreationRequest {
   const raw = new WindowRequestInit();
   raw.preferredSize = preferredSizeOf(width, height);
   raw.title = title;
+  if (constraints !== undefined) {
+    raw.preferredConstraints = constraints;
+  }
   return new RegularWindowCreationRequest(raw as ESObject as RegularWindowCreationRequest);
 }
 
@@ -144,6 +155,7 @@ export class FakeWindow {
   titleMoveEnabled: boolean = false;
   /** getWindowDecorHeight() source in vp (getDecorHeightPx multiplies by dpr). */
   decorHeightVp: number = 0;
+  decorHeightThrows: boolean = false;
   /** setWindowTitleButtonVisible(isMax, isMin, isClose) args, 1/0-coded. */
   titleButtonCalls: Array<Array<number>> = new Array<Array<number>>();
   titleButtonThrows: boolean = false;
@@ -156,6 +168,14 @@ export class FakeWindow {
   destroyCount: number = 0;
   loadContentCount: number = 0;
   loadContentPage: string = '';
+  loadContentStorage: LocalStorage | null = null;
+  createSubWindowCount: number = 0;
+  createSubWindowName: string = '';
+  createSubWindowOptions: window.SubWindowOptions | undefined = undefined;
+  subWindow: window.Window | undefined = undefined;
+  rejectCreateSubWindow: boolean = false;
+  lastShowOptions: window.ShowWindowOptions | undefined = undefined;
+  focusableCalls: Array<boolean> = new Array<boolean>();
   /** windowRectChange on() registration count (idempotency probe). */
   rectOnCount: number = 0;
   /** getWindowProperties() call count (reanchor/positionAt probe). */
@@ -163,6 +183,8 @@ export class FakeWindow {
   offThrows: boolean = false;
   /** getWindowProperties() throws synchronously. */
   propsThrows: boolean = false;
+  /** One-based read that throws once; -1 disables the targeted failure. */
+  propsThrowOnRead: number = -1;
 
   props: FakeWindowProperties = new FakeWindowProperties();
   destroyErr: BusinessError | undefined = undefined;
@@ -185,6 +207,18 @@ export class FakeWindow {
   rejectCornerRadius: boolean = false;
   rejectFocusable: boolean = false;
   titleMoveThrows: boolean = false;
+
+  createSubWindowWithOptions(name: string,
+    options: window.SubWindowOptions): Promise<window.Window> {
+    this.createSubWindowCount += 1;
+    this.createSubWindowName = name;
+    this.createSubWindowOptions = options;
+    const subWindow = this.subWindow;
+    if (this.rejectCreateSubWindow || subWindow === undefined) {
+      return Promise.reject(new Error('create-sub-window-rejected'));
+    }
+    return Promise.resolve(subWindow);
+  }
 
   resize(w: number, h: number): Promise<void> {
     this.resizeCalls.push([w, h]);
@@ -216,8 +250,9 @@ export class FakeWindow {
       Math.max(0, w - insetW), Math.max(0, h - insetH)) as ESObject as window.Rect;
   }
 
-  showWindow(): Promise<void> {
+  showWindow(options?: window.ShowWindowOptions): Promise<void> {
     this.showCount += 1;
+    this.lastShowOptions = options;
     if (this.rejectShow) {
       return Promise.reject(new Error('show-rejected'));
     }
@@ -329,6 +364,7 @@ export class FakeWindow {
   }
 
   setWindowFocusable(focusable: boolean): Promise<void> {
+    this.focusableCalls.push(focusable);
     if (this.rejectFocusable) {
       return Promise.reject(new Error('focusable-rejected'));
     }
@@ -337,6 +373,9 @@ export class FakeWindow {
   }
 
   getWindowDecorHeight(): number {
+    if (this.decorHeightThrows) {
+      throw new Error('decor-height-throws');
+    }
     return this.decorHeightVp;
   }
 
@@ -377,10 +416,10 @@ export class FakeWindow {
   }
 
   getWindowProperties(): window.WindowProperties {
-    if (this.propsThrows) {
+    this.propsReads += 1;
+    if (this.propsThrows || this.propsReads === this.propsThrowOnRead) {
       throw new Error('props-throws');
     }
-    this.propsReads += 1;
     return this.props as ESObject as window.WindowProperties;
   }
 
@@ -392,11 +431,18 @@ export class FakeWindow {
     return Promise.resolve();
   }
 
-  loadContent(path: string, storage: LocalStorage, callback: Function): void {
+  loadContent(path: string, storage: LocalStorage, callback?: Function): Promise<void> {
     this.loadContentCount += 1;
     this.loadContentPage = path;
+    this.loadContentStorage = storage;
     const err = this.loadContentErr;
-    callback(err);
+    if (callback !== undefined) {
+      // Preserve the legacy callback overload used by the other window hosts.
+      callback(err);
+      return Promise.resolve();
+    }
+    // Popup/Tooltip/Dialog use the Promise overload (no callback argument).
+    return err !== undefined ? Promise.reject(err) : Promise.resolve();
   }
 
   on(event: string, callback: Function): void {
@@ -525,12 +571,14 @@ export class FakeAbilityContext {
   rejectTerminate: boolean = false;
   terminateThrows: boolean = false;
   startedWants: Array<Want> = new Array<Want>();
+  startedOptions: Array<StartOptions | undefined> = new Array<StartOptions | undefined>();
 
   abilityInfo: Object = new FakeAbilityInfo(this.bundleName);
 
-  startAbility(want: Want): Promise<void> {
+  startAbility(want: Want, options?: StartOptions): Promise<void> {
     this.startAbilityCount += 1;
     this.startedWants.push(want);
+    this.startedOptions.push(options);
     if (this.rejectStart) {
       return Promise.reject(new Error('startAbility-rejected'));
     }
@@ -555,6 +603,36 @@ export class FakeAbility {
   stage: window.WindowStage | undefined = undefined;
   context: common.UIAbilityContext = getContext() as common.UIAbilityContext;
   windowStageForTest: window.WindowStage | undefined = undefined;
+  mainView: FlutterView | null = null;
+
+  getFlutterView(): FlutterView | null {
+    return this.mainView;
+  }
+}
+
+/** Marker object used as a text-input handler without a real engine/plugin. */
+export class FakeTextInputHandler {
+}
+
+/** Engine-global text-input channel fake with handler restoration recording. */
+export class FakeTextInputChannel {
+  textInputMethodHandler: Object | null = null;
+  handlerHistory: Array<Object | null> = new Array<Object | null>();
+
+  setTextInputMethodHandler(handler: Object | null): void {
+    this.handlerHistory.push(handler);
+    this.textInputMethodHandler = handler;
+  }
+}
+
+/** Only the engine surface consumed by the sub-window hosts. */
+export class FakeFlutterEngine {
+  channel: FakeTextInputChannel | null = new FakeTextInputChannel();
+
+  getTextInputChannel(): TextInputChannel | null {
+    const channel = this.channel;
+    return channel === null ? null : channel as ESObject as TextInputChannel;
+  }
 }
 
 /** FlutterView fake (ESObject-cast to FlutterView): engine attach bookkeeping. */
@@ -563,14 +641,26 @@ export class FakeFlutterView {
   attachCalls: number = 0;
   detachCalls: number = 0;
   detachThrows: boolean = false;
+  engine: FlutterEngine | null = null;
+  /** Simulates TextInputPlugin teardown clearing the engine-global handler. */
+  clearTextInputHandlerOnDetach: boolean = false;
 
   isAttachedToFlutterEngine(): boolean {
     return this.attached;
   }
 
+  getFlutterEngine(): FlutterEngine | null {
+    return this.engine;
+  }
+
+  getContext(): common.Context {
+    return getContext() as common.Context;
+  }
+
   attachToFlutterEngine(engine: FlutterEngine): void {
     this.attachCalls += 1;
     this.attached = true;
+    this.engine = engine;
   }
 
   detachFromFlutterEngine(): void {
@@ -579,6 +669,11 @@ export class FakeFlutterView {
       throw new Error('detach-throws');
     }
     this.attached = false;
+    const engine = this.engine;
+    this.engine = null;
+    if (this.clearTextInputHandlerOnDetach && engine !== null) {
+      engine.getTextInputChannel()?.setTextInputMethodHandler(null);
+    }
   }
 }
 

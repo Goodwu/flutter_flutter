@@ -11,6 +11,7 @@ class FakeTaskQueue implements TaskQueue {}
 class FakeMessenger implements BinaryMessenger {
   sendChannel: string = '';
   sendMessage: ArrayBuffer | null = null;
+  sendMessages: ArrayBuffer[] = new Array<ArrayBuffer>();
   sendCount: number = 0;
 
   makeBackgroundTaskQueue(options?: TaskQueueOptions): TaskQueue {
@@ -20,6 +21,9 @@ class FakeMessenger implements BinaryMessenger {
   send(channel: String, message: ArrayBuffer | null, callback?: BinaryReply | null): void {
     this.sendChannel = channel as string;
     this.sendMessage = message;
+    if (message !== null) {
+      this.sendMessages.push(message);
+    }
     this.sendCount++;
   }
 
@@ -50,6 +54,34 @@ class FakeKeyEvent {
     }
     return false;
   }
+}
+
+class FakeKeyEventWithoutModifiers {
+  keyCode: number;
+  type: number;
+  timestamp: number;
+
+  constructor(keyCode: number, isDown: boolean, timestamp: number) {
+    this.keyCode = keyCode;
+    this.type = isDown ? 0 : 1;
+    this.timestamp = timestamp;
+  }
+}
+
+class FakeEventTaskRunner {
+  tasks: Array<() => void> = new Array<() => void>();
+
+  addTask(task: () => void): void {
+    this.tasks.push(task);
+  }
+
+  runTasks(): void {
+    this.tasks.forEach((task) => task());
+  }
+}
+
+function getSentKeyData(messenger: FakeMessenger, index: number): KeyData {
+  return new KeyData(messenger.sendMessages[index]);
 }
 
 export default function keyEmbedderResponderTest() {
@@ -131,11 +163,247 @@ export default function keyEmbedderResponderTest() {
     });
   });
 
-  // SKIPPED: handleKeyEvent requires KeyEvent from @kit.InputKit (system API type).
-  // synchronizeModifierKey requires KeyEvent parameter.
-  // synthesizeEvent calls this.messenger.send which triggers NAPI via KeyData.toBytes.
-  // These methods need import mock for KeyEvent type and KeyData serialization.
-  // Will be added after mock infrastructure is ready.
+  describe('KeyEmbedderResponder.updatePressingKeys.public', () => {
+    it('keeps the latest logical key on duplicate update', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.updatePressingKeys(0x000700e0, 0x0200000100);
+      responder.updatePressingKeys(0x000700e0, 0x0200000101);
+      expect(responder.getPressedKeys().size).assertEqual(1);
+      expect(responder.getPressedKeys().get(0x000700e0)).assertEqual(0x0200000101);
+    });
+  });
+
+  describe('KeyEmbedderResponder.handleKeyEvent.public', () => {
+    it('rejects a zero key code without sending data', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const event: Any = new FakeKeyEvent(0, true, 1000);
+      expect(responder.handleKeyEvent(event)).assertEqual(false);
+      expect(messenger.sendCount).assertEqual(0);
+    });
+
+    it('sends mapped keydown data and records the pressed key', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const event: Any = new FakeKeyEvent(0x000000007e1, true, 1234);
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(1);
+      expect(messenger.sendChannel).assertEqual(KeyData.CHANNEL);
+      const data = getSentKeyData(messenger, 0);
+      expect(data.timestamp).assertEqual(1234);
+      expect(data.type).assertEqual(Type.KDOWN);
+      expect(data.physicalKey).assertEqual(0x00000070004);
+      expect(data.logicalKey).assertEqual(0x61);
+      expect(data.character).assertEqual(null);
+      expect(data.isSynthesized).assertEqual(false);
+      expect(data.deviceType).assertEqual(DeviceType.KKEYBOARD);
+      expect(responder.getPressedKeys().get(0x00000070004)).assertEqual(0x61);
+    });
+
+    it('sends keyrepeat for a second down without duplicating state', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.handleKeyEvent(new FakeKeyEvent(0x000000007e1, true, 1000) as Any);
+      const repeatEvent: Any = new FakeKeyEvent(0x000000007e1, true, 2000);
+      expect(responder.handleKeyEvent(repeatEvent)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(2);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KREPEAT);
+      expect(getSentKeyData(messenger, 1).timestamp).assertEqual(2000);
+      expect(responder.getPressedKeys().size).assertEqual(1);
+    });
+
+    it('sends keyup after keydown and clears the pressed key', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.handleKeyEvent(new FakeKeyEvent(0x000000007e1, true, 1000) as Any);
+      const upEvent: Any = new FakeKeyEvent(0x000000007e1, false, 2000);
+      expect(responder.handleKeyEvent(upEvent)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(2);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KUP);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+
+    it('ignores an abrupt keyup without sending data', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const event: Any = new FakeKeyEvent(0x000000007e1, false, 1000);
+      expect(responder.handleKeyEvent(event)).assertEqual(false);
+      expect(messenger.sendCount).assertEqual(0);
+    });
+
+    it('uses the Ohos plane fallback for an unmapped key', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const keyCode = 0x12345;
+      const planeKey = KeyboardMap.kOhosPlane | (keyCode & KeyboardMap.kValueMask);
+      const event: Any = new FakeKeyEvent(keyCode, true, 1000);
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      const data = getSentKeyData(messenger, 0);
+      expect(data.physicalKey).assertEqual(planeKey);
+      expect(data.logicalKey).assertEqual(planeKey);
+      expect(responder.getPressedKeys().get(planeKey)).assertEqual(planeKey);
+    });
+
+    it('uses keyup fallback for unknown type without modifier API', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.handleKeyEvent(new FakeKeyEventWithoutModifiers(0x000000007e1, true, 1000) as Any);
+      const event: Any = new FakeKeyEventWithoutModifiers(0x000000007e1, false, 2000);
+      event.type = 42;
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KUP);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+  });
+
+  describe('KeyEmbedderResponder.modifierSynchronization.public', () => {
+    it('synthesizes a missing modifier down before regular keydown', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const event: Any = new FakeKeyEvent(0x000000007e1, true, 1000);
+      event.setModifier('Ctrl', true);
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(2);
+      const modifierData = getSentKeyData(messenger, 0);
+      expect(modifierData.type).assertEqual(Type.KDOWN);
+      expect(modifierData.physicalKey).assertEqual(0x000700e0);
+      expect(modifierData.logicalKey).assertEqual(0x0200000100);
+      expect(modifierData.isSynthesized).assertEqual(true);
+      expect(getSentKeyData(messenger, 1).isSynthesized).assertEqual(false);
+      expect(responder.getPressedKeys().size).assertEqual(2);
+    });
+
+    it('synthesizes keyup for stale modifiers before regular keydown', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.updatePressingKeys(0x000700e4, 0x0200000101);
+      responder.updatePressingKeys(0x000700e1, 0x0200000102);
+      const event: Any = new FakeKeyEvent(0x000000007e1, true, 1000);
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(3);
+      expect(getSentKeyData(messenger, 0).physicalKey).assertEqual(0x000700e4);
+      expect(getSentKeyData(messenger, 0).type).assertEqual(Type.KUP);
+      expect(getSentKeyData(messenger, 1).physicalKey).assertEqual(0x000700e1);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KUP);
+      expect(getSentKeyData(messenger, 2).physicalKey).assertEqual(0x00000070004);
+      expect(responder.getPressedKeys().size).assertEqual(1);
+    });
+
+    it('runs deferred keyup when a modifier down is not reported', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const event: Any = new FakeKeyEvent(0x00000000818, true, 1000);
+      event.setModifier('Ctrl', false);
+      expect(responder.handleKeyEvent(event)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(2);
+      expect(getSentKeyData(messenger, 0).type).assertEqual(Type.KDOWN);
+      expect(getSentKeyData(messenger, 0).isSynthesized).assertEqual(false);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KUP);
+      expect(getSentKeyData(messenger, 1).isSynthesized).assertEqual(true);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+
+    it('keeps a modifier repeat pressed when modifier state agrees', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const downEvent: Any = new FakeKeyEvent(0x00000000818, true, 1000);
+      downEvent.setModifier('Ctrl', true);
+      responder.handleKeyEvent(downEvent);
+      const repeatEvent: Any = new FakeKeyEvent(0x00000000818, true, 2000);
+      repeatEvent.setModifier('Ctrl', true);
+      expect(responder.handleKeyEvent(repeatEvent)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(2);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KREPEAT);
+      expect(responder.getPressedKeys().get(0x000700e0)).assertEqual(0x0200000100);
+    });
+
+    it('runs deferred keyup when a modifier repeat is not reported', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const downEvent: Any = new FakeKeyEvent(0x00000000818, true, 1000);
+      downEvent.setModifier('Ctrl', true);
+      responder.handleKeyEvent(downEvent);
+      const repeatEvent: Any = new FakeKeyEvent(0x00000000818, true, 2000);
+      repeatEvent.setModifier('Ctrl', false);
+      expect(responder.handleKeyEvent(repeatEvent)).assertEqual(true);
+      expect(messenger.sendCount).assertEqual(3);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KREPEAT);
+      expect(getSentKeyData(messenger, 1).isSynthesized).assertEqual(false);
+      expect(getSentKeyData(messenger, 2).type).assertEqual(Type.KUP);
+      expect(getSentKeyData(messenger, 2).isSynthesized).assertEqual(true);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+
+    it('synchronizes a single pressed goal after keyup', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const goal = new ModifierGoal('Ctrl',
+        new Array<KeyPair>(new KeyPair(0x000700e0, 0x0200000100)));
+      const runner: Any = new FakeEventTaskRunner();
+      const event: Any = new FakeKeyEvent(0x00000000818, false, 1000);
+      event.setModifier('Ctrl', true);
+      responder.synchronizeModifierKey(goal, true, 0x0200000100, 0x000700e0, event, runner);
+      expect(messenger.sendCount).assertEqual(1);
+      expect(getSentKeyData(messenger, 0).type).assertEqual(Type.KDOWN);
+      expect(getSentKeyData(messenger, 0).isSynthesized).assertEqual(true);
+      expect(responder.getPressedKeys().get(0x000700e0)).assertEqual(0x0200000100);
+    });
+
+    it('throws for an unexpected event type during synchronization', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      const goal = new ModifierGoal('Ctrl',
+        new Array<KeyPair>(new KeyPair(0x000700e0, 0x0200000100)));
+      const runner: Any = new FakeEventTaskRunner();
+      const event: Any = new FakeKeyEvent(0x00000000818, true, 1000);
+      event.type = 42;
+      let errorMessage = '';
+      try {
+        responder.synchronizeModifierKey(goal, false, 0x0200000100, 0x000700e0, event, runner);
+      } catch (e) {
+        errorMessage = e instanceof Error ? e.message : String(e);
+      }
+      expect(errorMessage).assertEqual('getEventType: Unexpected event type');
+      expect(messenger.sendCount).assertEqual(0);
+    });
+  });
+
+  describe('KeyEmbedderResponder.synthesizeEvent.public', () => {
+    it('sends synthesized down and up while updating state', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.synthesizeEvent(true, 1000, 0x0200000100, 0x000700e0);
+      expect(getSentKeyData(messenger, 0).type).assertEqual(Type.KDOWN);
+      expect(getSentKeyData(messenger, 0).isSynthesized).assertEqual(true);
+      expect(responder.getPressedKeys().get(0x000700e0)).assertEqual(0x0200000100);
+      responder.synthesizeEvent(false, 2000, 0x0200000100, 0x000700e0);
+      expect(getSentKeyData(messenger, 1).type).assertEqual(Type.KUP);
+      expect(getSentKeyData(messenger, 1).timestamp).assertEqual(2000);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+
+    it('sends zero key data without updating pressed state', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.synthesizeEvent(true, 1000, 0x0200000100, 0);
+      expect(messenger.sendCount).assertEqual(1);
+      expect(getSentKeyData(messenger, 0).physicalKey).assertEqual(0);
+      expect(responder.getPressedKeys().size).assertEqual(0);
+    });
+  });
+
+  describe('KeyEmbedderResponder.getPressedKeys.public', () => {
+    it('returns a defensive copy of pressed state', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const responder = new KeyEmbedderResponder(messenger);
+      responder.updatePressingKeys(0x000700e0, 0x0200000100);
+      const snapshot = responder.getPressedKeys();
+      snapshot.clear();
+      expect(snapshot.size).assertEqual(0);
+      expect(responder.getPressedKeys().size).assertEqual(1);
+    });
+  });
 }
 
 class EventTaskRunnerImpl {

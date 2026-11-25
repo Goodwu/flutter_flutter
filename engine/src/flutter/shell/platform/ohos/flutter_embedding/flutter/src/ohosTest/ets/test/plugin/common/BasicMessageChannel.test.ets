@@ -244,4 +244,15 @@ export default function basicMessageChannelTest() {
       expect(replyValue).assertEqual('');
     });
   });
+
+  describe('BasicMessageChannel.resizeChannelBuffer', () => {
+    it('forwards a resize control message on the channel-buffers channel', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new BasicMessageChannel<string>(messenger, 'resize_target', codec);
+      channel.resizeChannelBuffer(7);
+      expect(messenger.sendChannel).assertEqual('dev.flutter/channel-buffers');
+      expect(messenger.sendMessage).not().assertNull();
+      expect(messenger.capturedReplyCallback).assertNull();
+    });
+  });
 }

@@ -43,6 +43,17 @@
         "startWindowIcon": "$media:icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true
+      },
+      {
+        "name": "DynamicViewRenderAbility",
+        "srcEntry": "./ets/testability/DynamicViewRenderAbility.ets",
+        "description": "$string:FlutterRenderAbility_desc",
+        "icon": "$media:icon",
+        "label": "$string:FlutterRenderAbility_label",
+        "visible": true,
+        "startWindowIcon": "$media:icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true
       }
     ]
   }

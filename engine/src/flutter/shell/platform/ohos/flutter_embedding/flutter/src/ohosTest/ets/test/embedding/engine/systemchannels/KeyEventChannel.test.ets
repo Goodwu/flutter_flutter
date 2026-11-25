@@ -3,6 +3,9 @@ import Any from '../../../../../../main/ets/plugin/common/Any';
 import KeyEventChannel, { SimulateKeyEvent, EventResponseHandler, FlutterKeyEvent } from '../../../../../../main/ets/embedding/engine/systemchannels/KeyEventChannel';
 import { BinaryMessenger, BinaryMessageHandler, BinaryReply, TaskQueue, TaskQueueOptions } from '../../../../../../main/ets/plugin/common/BinaryMessenger';
 import SendableBinaryMessageHandler from '../../../../../../main/ets/plugin/common/SendableBinaryMessageHandler';
+import JSONMessageCodec from '../../../../../../main/ets/plugin/common/JSONMessageCodec';
+import StringCodec from '../../../../../../main/ets/plugin/common/StringCodec';
+import { ModifierKeyMetaInfo } from '../../../../../../main/ets/embedding/ohos/KeyboardMap';
 import { KeyCode } from '@kit.InputKit';
 
 class FakeTaskQueue implements TaskQueue {}
@@ -11,6 +14,8 @@ class FakeMessenger implements BinaryMessenger {
   sendChannel: string = '';
   sendMessage: ArrayBuffer | null = null;
   sendCount: number = 0;
+  shouldReply: boolean = false;
+  replyMessage: ArrayBuffer | null = null;
 
   makeBackgroundTaskQueue(options?: TaskQueueOptions): TaskQueue {
     return new FakeTaskQueue();
@@ -20,6 +25,9 @@ class FakeMessenger implements BinaryMessenger {
     this.sendChannel = channel as string;
     this.sendMessage = message;
     this.sendCount++;
+    if (this.shouldReply && callback != null) {
+      callback.reply(this.replyMessage);
+    }
   }
 
   setMessageHandler(channel: String, handler: BinaryMessageHandler | SendableBinaryMessageHandler | null,
@@ -61,6 +69,48 @@ class FakeOhosKeyEvent {
     if (keys.includes('Shift')) return this.shiftState;
     return undefined;
   }
+}
+
+class FakeOhosKeyEventWithoutModifiers {
+  keyCode: number = 0;
+  deviceId: number = 0;
+  keyText: string = '';
+  keySource: string = '';
+  intentionCode: number = 0;
+}
+
+class ThrowingHandledMessage {
+  get handled(): boolean {
+    throw new Error('handled property unavailable');
+  }
+}
+
+class FakeCallbackChannel {
+  private response: Object;
+
+  constructor(response: Object) {
+    this.response = response;
+  }
+
+  send(message: Object, callback: (message: Object) => void): void {
+    callback(this.response);
+  }
+}
+
+function encodeHandledResponse(handled?: boolean): ArrayBuffer {
+  const response = new Map<string, Object>();
+  if (handled !== undefined) {
+    response.set('handled', handled);
+  }
+  return JSONMessageCodec.INSTANCE.encodeMessage(response);
+}
+
+function encodeNullResponse(): ArrayBuffer {
+  return StringCodec.INSTANCE.encodeMessage('null');
+}
+
+function decodeSentMessage(messenger: FakeMessenger): Record<string, Any> {
+  return JSONMessageCodec.INSTANCE.decodeMessage(messenger.sendMessage) as Record<string, Any>;
 }
 
 export default function keyEventChannelTest() {
@@ -335,6 +385,139 @@ export default function keyEventChannelTest() {
         channel.simulateSendFlutterKeyEvent(ev, false, handler);
       } catch (e) { threw = true; }
       expect(threw).assertEqual(false);
+    });
+  });
+
+  describe('KeyEventChannel.sendFlutterKeyEvent.public', () => {
+    it('encodes keydown fields and forwards a handled response', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      messenger.shouldReply = true;
+      messenger.replyMessage = encodeHandledResponse(true);
+      const channel = new KeyEventChannel(messenger);
+      const ohosEvent: Any = new FakeOhosKeyEvent(true, false, true);
+      ohosEvent.keyCode = KeyCode.KEYCODE_A;
+      ohosEvent.deviceId = 7;
+      ohosEvent.keyText = 'A';
+      ohosEvent.keySource = 'keyboard';
+      ohosEvent.intentionCode = 9;
+      const keyEvent = new FlutterKeyEvent(ohosEvent);
+      const responseHandler = new FakeResponseHandler();
+
+      channel.sendFlutterKeyEvent(keyEvent, false, responseHandler);
+
+      expect(messenger.sendChannel).assertEqual('flutter/keyevent');
+      expect(messenger.sendCount).assertEqual(1);
+      const message = decodeSentMessage(messenger);
+      expect(message['type']).assertEqual('keydown');
+      expect(message['keymap']).assertEqual('ohos');
+      expect(message['keyCode']).assertEqual(KeyCode.KEYCODE_A);
+      expect(message['deviceId']).assertEqual(7);
+      expect(message['flags']).assertEqual('A');
+      expect(message['metaState']).assertEqual(ModifierKeyMetaInfo.CTRL_LEFT | ModifierKeyMetaInfo.CTRL |
+        ModifierKeyMetaInfo.SHIFT_LEFT | ModifierKeyMetaInfo.SHIFT);
+      expect(message['source']).assertEqual('keyboard');
+      expect(message['intentionCode']).assertEqual(9);
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(true);
+    });
+
+    it('encodes keyup and maps a null response to false', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      messenger.shouldReply = true;
+      messenger.replyMessage = encodeNullResponse();
+      const channel = new KeyEventChannel(messenger);
+      const ohosEvent: Any = new FakeOhosKeyEventWithoutModifiers();
+      ohosEvent.keyCode = KeyCode.KEYCODE_B;
+      const keyEvent = new FlutterKeyEvent(ohosEvent);
+      const responseHandler = new FakeResponseHandler();
+
+      channel.sendFlutterKeyEvent(keyEvent, true, responseHandler);
+
+      expect(keyEvent.getMetaState()).assertEqual(ModifierKeyMetaInfo.NONE);
+      expect(decodeSentMessage(messenger)['type']).assertEqual('keyup');
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(false);
+    });
+
+    it('maps a response without handled field to false', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      messenger.shouldReply = true;
+      messenger.replyMessage = encodeHandledResponse();
+      const channel = new KeyEventChannel(messenger);
+      const ohosEvent: Any = new FakeOhosKeyEvent(false, false, false);
+      const keyEvent = new FlutterKeyEvent(ohosEvent);
+      const responseHandler = new FakeResponseHandler();
+
+      channel.sendFlutterKeyEvent(keyEvent, false, responseHandler);
+
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(false);
+    });
+
+    it('returns false when hardware response unpacking throws', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new KeyEventChannel(messenger);
+      const target: Any = channel;
+      target['channel'] = new FakeCallbackChannel(new ThrowingHandledMessage());
+      const ohosEvent: Any = new FakeOhosKeyEvent(false, false, false);
+      const keyEvent = new FlutterKeyEvent(ohosEvent);
+      const responseHandler = new FakeResponseHandler();
+
+      channel.sendFlutterKeyEvent(keyEvent, false, responseHandler);
+
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(false);
+    });
+  });
+
+  describe('KeyEventChannel.simulateSendFlutterKeyEvent.public', () => {
+    it('encodes simulated keydown and forwards a handled response', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      messenger.shouldReply = true;
+      messenger.replyMessage = encodeHandledResponse(true);
+      const channel = new KeyEventChannel(messenger);
+      const keyEvent = new SimulateKeyEvent(KeyCode.KEYCODE_DPAD_UP, 'Arrow Up');
+      const responseHandler = new FakeResponseHandler();
+
+      channel.simulateSendFlutterKeyEvent(keyEvent, false, responseHandler);
+
+      const message = decodeSentMessage(messenger);
+      expect(message['type']).assertEqual('keydown');
+      expect(message['keymap']).assertEqual('ohos');
+      expect(message['keyCode']).assertEqual(KeyCode.KEYCODE_DPAD_UP);
+      expect(message['flags']).assertEqual('Arrow Up');
+      expect(Object.keys(message).length).assertEqual(4);
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(true);
+    });
+
+    it('encodes simulated keyup and maps a null response to false', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      messenger.shouldReply = true;
+      messenger.replyMessage = encodeNullResponse();
+      const channel = new KeyEventChannel(messenger);
+      const keyEvent = new SimulateKeyEvent(KeyCode.KEYCODE_DPAD_DOWN, 'Arrow Down');
+      const responseHandler = new FakeResponseHandler();
+
+      channel.simulateSendFlutterKeyEvent(keyEvent, true, responseHandler);
+
+      expect(decodeSentMessage(messenger)['type']).assertEqual('keyup');
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(false);
+    });
+
+    it('returns false when simulated response unpacking throws', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new KeyEventChannel(messenger);
+      const target: Any = channel;
+      target['channel'] = new FakeCallbackChannel(new ThrowingHandledMessage());
+      const keyEvent = new SimulateKeyEvent(KeyCode.KEYCODE_DPAD_LEFT, 'Arrow Left');
+      const responseHandler = new FakeResponseHandler();
+
+      channel.simulateSendFlutterKeyEvent(keyEvent, false, responseHandler);
+
+      expect(responseHandler.responseReceived).assertEqual(true);
+      expect(responseHandler.isHandled).assertEqual(false);
     });
   });
 }

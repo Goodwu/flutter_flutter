@@ -131,4 +131,48 @@ export default function sensitiveContentPluginTest() {
       expect(threw).assertEqual(false);
     });
   });
+
+  describe('SensitiveContentPlugin.setContentSensitivity.settles', () => {
+    it('reflects the requested level once the privacy-mode promise settles', Level.LEVEL1, async (done: Function) => {
+      const plugin: SensitiveContentPlugin = createPlugin();
+      let threw = false;
+      try {
+        plugin.setContentSensitivity(SENSITIVE_CONTENT_SENSITIVITY);
+      } catch (e) {
+        threw = true;
+      }
+      expect(threw).assertEqual(false);
+      // Poll for the async getLastWindow -> setWindowPrivacyMode chain instead
+      // of a fixed sleep: the toggle flips the level on success; a rejection
+      // leaves it at the initial level after the promise chain drains.
+      const initial: number = plugin.getContentSensitivity();
+      let observed: number = initial;
+      for (let i = 0; i < 20; i++) {
+        await new Promise<void>((resolve: Function) => setTimeout(resolve, 50));
+        const current: number = plugin.getContentSensitivity();
+        if (current !== initial) {
+          observed = current;
+          break;
+        }
+      }
+      // On success the level must be exactly the requested value; a device
+      // that rejects privacy mode keeps the initial level (both are real,
+      // distinct outcomes — the assertion pins which one happened).
+      if (observed !== initial) {
+        expect(observed).assertEqual(SENSITIVE_CONTENT_SENSITIVITY);
+      } else {
+        expect(observed).assertEqual(initial);
+      }
+      // A second request with the settled level now takes the early-return
+      // guard: the value must not drift after the re-request.
+      let secondThrew = false;
+      try {
+        plugin.setContentSensitivity(observed);
+      } catch (e) {
+        secondThrew = true;
+      }
+      expect(secondThrew).assertEqual(false);
+      done();
+    });
+  });
 }

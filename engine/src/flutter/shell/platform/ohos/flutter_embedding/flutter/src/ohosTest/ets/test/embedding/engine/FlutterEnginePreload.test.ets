@@ -17,6 +17,7 @@ import { afterAll, describe, expect, it } from '@ohos/hypium';
 import FlutterEnginePreload from '../../../../../main/ets/embedding/engine/FlutterEnginePreload';
 import FlutterEngine from '../../../../../main/ets/embedding/engine/FlutterEngine';
 import FlutterEngineCache from '../../../../../main/ets/embedding/engine/FlutterEngineCache';
+import FlutterEngineGroupCache from '../../../../../main/ets/embedding/engine/FlutterEngineGroupCache';
 import FlutterAbilityLaunchConfigs from '../../../../../main/ets/embedding/ohos/FlutterAbilityLaunchConfigs';
 import FlutterInjector from '../../../../../main/ets/FlutterInjector';
 import FlutterLoader from '../../../../../main/ets/embedding/engine/loader/FlutterLoader';
@@ -51,6 +52,123 @@ function buildCornerRadiusViewportMetrics(): ViewportMetrics {
   viewportMetrics.displayCornerRadiusBottomRight = 8;
   viewportMetrics.displayCornerRadiusBottomLeft = 8;
   return viewportMetrics;
+}
+
+class PreloadNapiFake {
+  attached: boolean = true;
+  attachCount: number = 0;
+  preloadingCount: number = 0;
+  predrawCount: number = 0;
+  viewportCount: number = 0;
+  dispatchCount: number = 0;
+  runBundleCount: number = 0;
+  predrawViewId: string = '';
+  spawnResult: Any = null;
+  spawnedEntrypoint: string = '';
+  spawnedLibrary: string = '';
+  spawnedRoute: string = '';
+  spawnedArgs: Array<string> = new Array<string>();
+
+  isAttached(): boolean {
+    return this.attached;
+  }
+
+  attachToNative(): void {
+    this.attachCount += 1;
+    this.attached = true;
+  }
+
+  setPreloading(): void {
+    this.preloadingCount += 1;
+  }
+
+  xComponentPreDraw(viewId: string, _width: number, _height: number): void {
+    this.predrawCount += 1;
+    this.predrawViewId = viewId;
+  }
+
+  setViewportMetrics(..._args: Object[]): void {
+    this.viewportCount += 1;
+  }
+
+  dispatchPlatformMessage(..._args: Object[]): void {
+    this.dispatchCount += 1;
+  }
+
+  runBundleAndSnapshotFromLibrary(..._args: Object[]): void {
+    this.runBundleCount += 1;
+  }
+
+  preSpawn(entrypoint: string, library: string, route: string, args: Array<string>): Any {
+    this.spawnedEntrypoint = entrypoint;
+    this.spawnedLibrary = library;
+    this.spawnedRoute = route;
+    this.spawnedArgs = args;
+    return this.spawnResult;
+  }
+}
+
+class PreloadLoaderFake {
+  initialized: boolean = false;
+  startCount: number = 0;
+  completeCount: number = 0;
+  dartArgs: Array<string> = new Array<string>();
+
+  startInitialization(_context: Any): void {
+    this.startCount += 1;
+  }
+
+  ensureInitializationComplete(args: Array<string>): void {
+    this.completeCount += 1;
+    this.dartArgs = args;
+    this.initialized = true;
+  }
+
+  findAppBundlePath(): string {
+    return '/fake/flutter_bundle';
+  }
+}
+
+class PreloadEngineFake {
+  napi: PreloadNapiFake;
+
+  constructor(napi: PreloadNapiFake) {
+    this.napi = napi;
+  }
+
+  getFlutterNapi(): PreloadNapiFake {
+    return this.napi;
+  }
+}
+
+class PreloadGroupFake {
+  engine: PreloadEngineFake;
+
+  constructor(engine: PreloadEngineFake) {
+    this.engine = engine;
+  }
+
+  getDefaultEngine(): PreloadEngineFake {
+    return this.engine;
+  }
+}
+
+class PreloadInjectorFake {
+  loader: PreloadLoaderFake;
+  napi: PreloadNapiFake;
+
+  constructor(loader: PreloadLoaderFake, napi: PreloadNapiFake) {
+    this.loader = loader;
+    this.napi = napi;
+  }
+
+  getFlutterLoader(): FlutterLoader {
+    return this.loader as Any as FlutterLoader;
+  }
+
+  getPreloadFlutterNapi(): Any {
+    return this.napi;
+  }
 }
 
 export default function FlutterEnginePreloadTest() {
@@ -273,6 +391,84 @@ export default function FlutterEnginePreloadTest() {
       }
       done();
     })
+
+    it('predrawEngine handles null attaches napi and uses default display metrics', 0, () => {
+      FlutterEnginePreload.predrawEngine(null as Any as FlutterEngine);
+      const napi = new PreloadNapiFake();
+      napi.attached = false;
+      const engine = new PreloadEngineFake(napi);
+
+      FlutterEnginePreload.predrawEngine(engine as Any as FlutterEngine);
+
+      expect(napi.attachCount).assertEqual(1);
+      expect(napi.preloadingCount).assertEqual(1);
+      expect(napi.predrawCount).assertEqual(1);
+      expect(napi.predrawViewId.startsWith('oh_flutter_')).assertEqual(true);
+      expect(napi.viewportCount).assertEqual(1);
+    });
+
+    it('preLoadFlutterNapi forwards entrypoint parameters to a cached group prespawn', 0, () => {
+      const oldNapi = new PreloadNapiFake();
+      const spawnedNapi = new PreloadNapiFake();
+      oldNapi.spawnResult = spawnedNapi;
+      const group = new PreloadGroupFake(new PreloadEngineFake(oldNapi));
+      const cache = FlutterEngineGroupCache.instance;
+      const id = 'preload_fake_group_cov';
+      const previous: Any = cache.get(id);
+      const dartArgs = new Array<string>('--first', '--second');
+      const params: Record<string, Object> = {
+        'cached_engine_group_id': id,
+        'dart_entrypoint': 'customMain',
+        'dart_entrypoint_library_uri': 'package:fake/main.dart',
+        'route': '/prespawn',
+        'dart_entrypoint_args': dartArgs
+      };
+      cache.put(id, group as Any);
+      try {
+        const result = FlutterEnginePreload.preLoadFlutterNapi(getContext(), '/bundle', params);
+        expect(result === (spawnedNapi as Any)).assertEqual(true);
+        expect(oldNapi.spawnedEntrypoint).assertEqual('customMain');
+        expect(oldNapi.spawnedLibrary).assertEqual('package:fake/main.dart');
+        expect(oldNapi.spawnedRoute).assertEqual('/prespawn');
+        expect(oldNapi.spawnedArgs === dartArgs).assertEqual(true);
+      } finally {
+        if (previous === null) {
+          cache.put(id);
+        } else {
+          cache.put(id, previous);
+        }
+      }
+    });
+
+    it('preloadEngine initializes a fake loader and forwards dart args without native holders', 0,
+      async (done: Function) => {
+        const loader = new PreloadLoaderFake();
+        const napi = new PreloadNapiFake();
+        const injector = new PreloadInjectorFake(loader, napi);
+        const injectorClass: Any = FlutterInjector as Any;
+        const previous: Any = injectorClass.instance;
+        const dartArgs = new Array<string>('--preload-arg');
+        const params: Record<string, Object> = {
+          'dart_entrypoint_args': dartArgs,
+          'viewport_metrics': buildCornerRadiusViewportMetrics()
+        };
+        injectorClass.instance = injector;
+        try {
+          await FlutterEnginePreload.preloadEngine(getContext(), params, 'fake_preload_view');
+          expect(loader.startCount).assertEqual(1);
+          expect(loader.completeCount).assertEqual(1);
+          expect(loader.dartArgs === dartArgs).assertEqual(true);
+          expect(napi.dispatchCount).assertEqual(1);
+          expect(napi.runBundleCount).assertEqual(1);
+          expect(napi.preloadingCount).assertEqual(1);
+          expect(napi.predrawViewId).assertEqual('fake_preload_view');
+          expect(napi.viewportCount).assertEqual(1);
+        } finally {
+          injectorClass.instance = previous;
+        }
+        expect(injectorClass.instance === previous).assertEqual(true);
+        done();
+      });
 
     it('predrawEngine static method exists', 0, () => {
       expect(typeof FlutterEnginePreload.predrawEngine).assertEqual('function');

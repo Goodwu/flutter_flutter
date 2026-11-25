@@ -6,6 +6,8 @@
 
 import { describe, it, expect, Level } from '@ohos/hypium';
 import Any from '../../../../../../main/ets/plugin/common/Any';
+import window from '@ohos.window';
+import bundleManager from '@ohos.bundle.bundleManager';
 import { resourceManager } from '@kit.LocalizationKit';
 import FlutterNapi from '../../../../../../main/ets/embedding/engine/FlutterNapi';
 import DartExecutor from '../../../../../../main/ets/embedding/engine/dart/DartExecutor';
@@ -95,6 +97,13 @@ class FakeHandler implements PlatformMessageHandler {
   clipboardHasStrings(): boolean {
     this.clipboardHasStringsCalls++;
     return false;
+  }
+}
+
+class SyncThrowingHapticHandler extends FakeHandler {
+  vibrateHapticFeedback(feedbackType: HapticFeedbackType): Promise<void> {
+    this.vibrateCalls++;
+    throw new Error('synchronous haptic failure');
   }
 }
 
@@ -615,6 +624,128 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'unknown.method', null);
       expect(channel).not().assertNull();
+    });
+  });
+
+  describe('PlatformChannel.decodeOrientations.completeMasks', () => {
+    it('decodes empty and combined orientation masks', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      expect(channel.decodeOrientations(new Array<string>())).assertEqual(window.Orientation.UNSPECIFIED);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT
+      ])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_UP, DeviceOrientation.PORTRAIT_DOWN
+      ])).assertEqual(window.Orientation.AUTO_ROTATION_PORTRAIT);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_RIGHT
+      ])).assertEqual(window.Orientation.LANDSCAPE);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.LANDSCAPE_LEFT
+      ])).assertEqual(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.LANDSCAPE_LEFT
+      ])).assertEqual(window.Orientation.LOCKED);
+    });
+
+    it('uses the first requested orientation for multi-orientation masks', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_UP, DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
+      ])).assertEqual(bundleManager.DisplayOrientation.PORTRAIT);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
+      ])).assertEqual(bundleManager.DisplayOrientation.LANDSCAPE_INVERTED);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
+      ])).assertEqual(bundleManager.DisplayOrientation.PORTRAIT_INVERTED);
+      expect(channel.decodeOrientations([
+        DeviceOrientation.LANDSCAPE_LEFT, DeviceOrientation.PORTRAIT_DOWN
+      ])).assertEqual(bundleManager.DisplayOrientation.LANDSCAPE);
+    });
+
+    it('decodes the full orientation mask as auto rotation restricted', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      const result = channel.decodeOrientations([
+        DeviceOrientation.PORTRAIT_UP,
+        DeviceOrientation.PORTRAIT_DOWN,
+        DeviceOrientation.LANDSCAPE_LEFT,
+        DeviceOrientation.LANDSCAPE_RIGHT
+      ]);
+      expect(result).assertEqual(window.Orientation.AUTO_ROTATION_RESTRICTED);
+    });
+  });
+
+  describe('PlatformChannel.onMethodCall.errorPaths', () => {
+    it('replies successfully when haptic feedback throws synchronously', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      const handler = new SyncThrowingHapticHandler();
+      channel.setPlatformMessageHandler(handler);
+      const reply = dispatchPlatformMethodCall(channel, 'HapticFeedback.vibrate', HapticFeedbackType.STANDARD);
+      expect(handler.vibrateCalls).assertEqual(1);
+      expect(reply).not().assertNull();
+      if (reply != null) {
+        expect(reply.replyCount).assertEqual(1);
+        expect(reply.replyData).not().assertNull();
+      }
+    });
+
+    it('returns an error for an invalid app switcher description', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      const reply = dispatchPlatformMethodCall(channel, 'SystemChrome.setApplicationSwitcherDescription', null);
+      expect(handler.setAppSwitcherDescriptionCalls).assertEqual(0);
+      expect(reply).not().assertNull();
+      if (reply != null) {
+        expect(reply.replyCount).assertEqual(1);
+        expect(reply.replyData).not().assertNull();
+      }
+    });
+
+    it('returns an error for an invalid system UI overlay', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      const reply = dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIOverlays', ['invalid']);
+      expect(handler.showSystemOverlaysCalls).assertEqual(0);
+      expect(reply).not().assertNull();
+      if (reply != null) {
+        expect(reply.replyCount).assertEqual(1);
+        expect(reply.replyData).not().assertNull();
+      }
+    });
+
+    it('returns an error for an invalid system UI overlay style', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      const style = new Map<string, Object>();
+      style.set('statusBarIconBrightness', 'invalid');
+      const reply = dispatchPlatformMethodCall(channel, 'SystemChrome.setSystemUIOverlayStyle', style);
+      expect(handler.setSystemUiOverlayStyleCalls).assertEqual(0);
+      expect(reply).not().assertNull();
+      if (reply != null) {
+        expect(reply.replyCount).assertEqual(1);
+        expect(reply.replyData).not().assertNull();
+      }
+    });
+
+  });
+
+  describe('PlatformChannel.scrollTracing', () => {
+    it('finishes tab switch tracing when scrolling ends', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      channel.setPlatformMessageHandler(new FakeHandler());
+      const type = new Map<string, Object>();
+      type.set('type', '_PagePosition');
+      dispatchPlatformMethodCall(channel, 'Scroll.type', type);
+      const reply = dispatchPlatformMethodCall(channel, 'Scroll.Activity', ScrollActivity.END);
+      expect(reply).not().assertNull();
+      if (reply != null) {
+        expect(reply.replyCount).assertEqual(1);
+        expect(reply.replyData).not().assertNull();
+      }
     });
   });
 }

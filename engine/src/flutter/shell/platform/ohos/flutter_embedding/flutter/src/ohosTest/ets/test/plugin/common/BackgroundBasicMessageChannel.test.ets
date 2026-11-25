@@ -87,6 +87,17 @@ class ThrowingSendableMessageHandler implements SendableMessageHandler<string> {
   }
 }
 
+@Sendable
+class ThrowingSendableDecodeCodec implements SendableMessageCodec<string> {
+  encodeMessage(message: string): ArrayBuffer {
+    return new ArrayBuffer(0);
+  }
+
+  decodeMessage(message: ArrayBuffer | null): string {
+    throw new Error('decode failure');
+  }
+}
+
 export default function backgroundBasicMessageChannelTest() {
   const codec = new FakeSendableMessageCodec();
 
@@ -198,6 +209,45 @@ export default function backgroundBasicMessageChannelTest() {
       // A zero-length non-null buffer is dropped by the engine before
       // delivery; the catch path must reply null so Dart always gets a reply.
       expect(reply.replyData).assertNull();
+    });
+  });
+
+  describe('BackgroundBasicMessageChannel.resizeChannelBuffer', () => {
+    it('forwards a resize control message on the channel-buffers channel', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new BackgroundBasicMessageChannel<string>(messenger, 'bg_resize_target', codec);
+      channel.resizeChannelBuffer(9);
+      expect(messenger.sendChannel).assertEqual('dev.flutter/channel-buffers');
+      expect(messenger.sendMessage).not().assertNull();
+    });
+  });
+
+  describe('BackgroundBasicMessageChannel.replyDispatch', () => {
+    it('decodes the reply and delivers it to the send callback', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const channel = new BackgroundBasicMessageChannel<string>(messenger, 'test_channel', codec);
+      let replyValue: string = '';
+      channel.send('hello', (reply: string) => { replyValue = reply; });
+      const replyHandler: BinaryReply = messenger.capturedReplyCallback as BinaryReply;
+      replyHandler.reply(codec.encodeMessage('response'));
+      expect(replyValue).assertEqual('response');
+    });
+
+    it('catches decode failures instead of throwing', Level.LEVEL1, () => {
+      const messenger = new FakeMessenger();
+      const throwingCodec = new ThrowingSendableDecodeCodec();
+      const channel = new BackgroundBasicMessageChannel<string>(messenger, 'test_channel', throwingCodec);
+      let called: number = 0;
+      channel.send('hello', (_reply: string) => { called++; });
+      const replyHandler: BinaryReply = messenger.capturedReplyCallback as BinaryReply;
+      let threw = false;
+      try {
+        replyHandler.reply(new ArrayBuffer(0));
+      } catch (e) {
+        threw = true;
+      }
+      expect(threw).assertEqual(false);
+      expect(called).assertEqual(0);
     });
   });
 }

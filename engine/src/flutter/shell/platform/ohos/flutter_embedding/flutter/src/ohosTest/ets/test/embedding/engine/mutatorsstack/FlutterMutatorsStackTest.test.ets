@@ -100,4 +100,30 @@ export default function FlutterMutatorsStackTest() {
       done();
     })
   })
+
+  describe('FlutterMutator.accessors', () => {
+    it('returns the matrix rect and path stored by each push', 0, async (done: Function) => {
+      const stack = new FlutterMutatorsStack();
+      const identity: Array<number> = [
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+      ];
+      stack.pushTransform(identity);
+      stack.pushClipRect(120, 80, 4);
+      stack.pushClipPath(50, 60, 'M0,0 L50,60');
+
+      const mutators = stack.getMutators();
+      expect(mutators.length).assertEqual(3);
+      expect(mutators.get(0).getMatrix()).not().assertNull();
+      expect(mutators.get(1).getMatrix()).assertNull();
+      const rect: Any = mutators.get(1).getRect() as Any;
+      expect(rect.width).assertEqual(120);
+      expect(rect.height).assertEqual(80);
+      const path: Any = mutators.get(2).getPath() as Any;
+      expect(path.commands).assertEqual('M0,0 L50,60');
+      done();
+    })
+  })
 }
