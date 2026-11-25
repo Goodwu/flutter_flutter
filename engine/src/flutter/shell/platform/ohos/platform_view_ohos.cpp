@@ -482,10 +482,21 @@ void PlatformViewOHOS::NotifySurfaceChangedForView(
         [&latch, surface, native_window = std::move(native_window), width,
          height]() {
           if (native_window && width > 0 && height > 0) {
+            // Tear down the on-screen context before resizing (same pattern
+            // as NotifySurfaceWindowChanged) so SetDisplayWindow recreates
+            // the swapchain at the new size instead of reusing buffers
+            // configured for the old size.
+            surface->TeardownOnScreenContext();
             native_window->SetSize(static_cast<int>(width),
                                    static_cast<int>(height));
           }
-          surface->SetDisplayWindow(native_window);
+          const bool set_window_result =
+              surface->SetDisplayWindow(native_window);
+          if (!set_window_result) {
+            FML_LOG(ERROR)
+                << "GpuReclaim: [Raster] NotifySurfaceChangedForView "
+                   "failed to set display window";
+          }
           latch.Signal();
         });
     latch.Wait();

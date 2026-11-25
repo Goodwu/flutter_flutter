@@ -155,6 +155,10 @@ class TestViewHandle {
 OHNativeWindow* const kPvUtHandleA = reinterpret_cast<OHNativeWindow*>(0x5000);
 OHNativeWindow* const kPvUtHandleB = reinterpret_cast<OHNativeWindow*>(0x5100);
 
+// View ids used to key secondary_surfaces_ in the sub-view tests below.
+constexpr int64_t kPvUtResizeViewId = 7;
+constexpr int64_t kPvUtGuardViewId = 43;
+
 std::vector<OH_NativeImage*>& PvUtRegistryImages() {
   return g_pv_ut_registry_images;
 }
@@ -1154,8 +1158,19 @@ TEST_F(PlatformViewOHOSUt, NotifyCreateForViewRegistersSurfaceAndMetrics) {
   EXPECT_EQ(metrics[0].physical_width, 300);
   EXPECT_EQ(metrics[0].physical_height, 400);
 
+  // The resize path must tear down the on-screen context before
+  // SetDisplayWindow so the swapchain is rebuilt at the new size. Wrap the
+  // registered surface in ReclaimTestSurface to observe the teardown/rebuild
+  // sequence, mirroring the main-window reclaim tests.
+  auto reclaim_surface = std::make_shared<ReclaimTestSurface>(
+      view()->ohos_context_, view()->secondary_surfaces_[kPvUtResizeViewId],
+      runners().GetRasterTaskRunner());
+  view()->secondary_surfaces_[kPvUtResizeViewId] = reclaim_surface;
+
   view()->NotifySurfaceChangedForView(7, MakePvUtWindow(kPvUtHandleB), 500,
                                       600);
+  EXPECT_GT(reclaim_surface->teardown_count, 0);
+  EXPECT_EQ(reclaim_surface->create_count, 1);
   metrics = delegate().metrics_for(7);
   ASSERT_EQ(metrics.size(), 2u);
   EXPECT_EQ(metrics[1].physical_width, 500);
@@ -2545,9 +2560,16 @@ TEST_F(PlatformViewOHOSUt,
       std::make_shared<OHOSWindowingViewEmbedder>();
   ASSERT_TRUE(
       view()->NotifyCreateForView(43, MakePvUtWindow(kPvUtHandleA), 120, 80));
+  // Guard cases (null window / zero height) must not tear down the on-screen
+  // context; only a valid resize triggers the teardown+rebuild path.
+  auto reclaim_surface = std::make_shared<ReclaimTestSurface>(
+      view()->ohos_context_, view()->secondary_surfaces_[kPvUtGuardViewId],
+      runners().GetRasterTaskRunner());
+  view()->secondary_surfaces_[kPvUtGuardViewId] = reclaim_surface;
   view()->NotifySurfaceChangedForView(43, fml::RefPtr<OHOSNativeWindow>(), 50,
                                       50);
   view()->NotifySurfaceChangedForView(43, MakePvUtWindow(kPvUtHandleB), 50, 0);
+  EXPECT_EQ(reclaim_surface->teardown_count, 0);
   FlushTasks();
 }
 
