@@ -16,6 +16,7 @@ import JSONMethodCodec from '../../../../../../main/ets/plugin/common/JSONMethod
 import { DartMessenger } from '../../../../../../main/ets/embedding/engine/dart/DartMessenger';
 import { IncomingMethodCallHandler } from '../../../../../../main/ets/plugin/common/MethodChannel';
 import { BinaryReply } from '../../../../../../main/ets/plugin/common/BinaryMessenger';
+import window from '@ohos.window';
 import PlatformChannel, {
   AppSwitcherDescription,
   Brightness,
@@ -186,6 +187,33 @@ export default function platformChannelTest() {
         threw = true;
       }
       expect(threw).assertEqual(true);
+    });
+
+    it('covers remaining orientation bitmasks', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      const up = DeviceOrientation.PORTRAIT_UP;
+      const down = DeviceOrientation.PORTRAIT_DOWN;
+      const left = DeviceOrientation.LANDSCAPE_LEFT;
+      const right = DeviceOrientation.LANDSCAPE_RIGHT;
+      expect(channel.decodeOrientations([])).assertEqual(window.Orientation.UNSPECIFIED);
+      // Single orientations must keep their direct window.Orientation mapping.
+      expect(channel.decodeOrientations([up])).assertEqual(window.Orientation.PORTRAIT);
+      expect(channel.decodeOrientations([right])).assertEqual(window.Orientation.LANDSCAPE_INVERTED);
+      expect(channel.decodeOrientations([down])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
+      expect(channel.decodeOrientations([left])).assertEqual(window.Orientation.LANDSCAPE);
+      // Combinations that window.Orientation cannot describe fall back to the
+      // first requested orientation, aligned with the Android baseline.
+      expect(channel.decodeOrientations([up, right])).assertEqual(window.Orientation.PORTRAIT);
+      expect(channel.decodeOrientations([up, down])).assertEqual(window.Orientation.AUTO_ROTATION_PORTRAIT);
+      expect(channel.decodeOrientations([down, right])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
+      expect(channel.decodeOrientations([up, down, right])).assertEqual(window.Orientation.PORTRAIT);
+      expect(channel.decodeOrientations([up, left])).assertEqual(window.Orientation.PORTRAIT);
+      expect(channel.decodeOrientations([left, right])).assertEqual(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+      expect(channel.decodeOrientations([up, left, right])).assertEqual(window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+      expect(channel.decodeOrientations([down, left])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
+      expect(channel.decodeOrientations([up, down, left])).assertEqual(window.Orientation.PORTRAIT);
+      expect(channel.decodeOrientations([right, down, left])).assertEqual(window.Orientation.LANDSCAPE_INVERTED);
+      expect(channel.decodeOrientations([up, down, left, right])).assertEqual(window.Orientation.AUTO_ROTATION_RESTRICTED);
     });
   });
 

@@ -15,7 +15,6 @@ import MethodChannel, { MethodCallHandler, MethodResult } from '../../../plugin/
 import Log from '../../../util/Log';
 import DartExecutor from '../dart/DartExecutor';
 import pasteboard from '@ohos.pasteboard';
-import bundleManager from '@ohos.bundle.bundleManager';
 import window from '@ohos.window';
 import Any from '../../../plugin/common/Any';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -101,37 +100,39 @@ export default class PlatformChannel {
         return window.Orientation.PORTRAIT;
       case 0x02:
         return window.Orientation.LANDSCAPE_INVERTED;
-      case 0x03:
       case 0x04:
         return window.Orientation.PORTRAIT_INVERTED;
       case 0x05:
         return window.Orientation.AUTO_ROTATION_PORTRAIT;
-      case 0x06:
-      case 0x07:
       case 0x08:
         return window.Orientation.LANDSCAPE;
-      case 0x09:
       case 0x0a:
         return window.Orientation.AUTO_ROTATION_LANDSCAPE;
       case 0x0b:
-        return window.Orientation.LOCKED;
-      case 0x0c:
-      case 0x0d:
-      case 0x0e:
-        switch (firstRequestedOrientation) {
-          case 0x01:
-            return bundleManager.DisplayOrientation.PORTRAIT;
-          case 0x02:
-            return bundleManager.DisplayOrientation.LANDSCAPE_INVERTED;
-          case 0x04:
-            return bundleManager.DisplayOrientation.PORTRAIT_INVERTED;
-          case 0x08:
-            return bundleManager.DisplayOrientation.LANDSCAPE;
-        }
+        return window.Orientation.AUTO_ROTATION_UNSPECIFIED;
       case 0x0f:
         return window.Orientation.AUTO_ROTATION_RESTRICTED;
+      case 0x03: // portraitUp and landscapeRight
+      case 0x06: // portraitDown and landscapeRight
+      case 0x07: // portraitUp, portraitDown, and landscapeRight
+      case 0x09: // portraitUp and landscapeLeft
+      case 0x0c: // portraitDown and landscapeLeft
+      case 0x0d: // portraitUp, portraitDown, and landscapeLeft
+      case 0x0e: // portraitDown, landscapeLeft, and landscapeRight
+        // window.Orientation cannot describe these combinations, so just
+        // default to whatever the first specified value was (aligned with Android).
+        switch (firstRequestedOrientation) {
+          case 0x01:
+            return window.Orientation.PORTRAIT;
+          case 0x02:
+            return window.Orientation.LANDSCAPE_INVERTED;
+          case 0x04:
+            return window.Orientation.PORTRAIT_INVERTED;
+          case 0x08:
+            return window.Orientation.LANDSCAPE;
+        }
     }
-    return bundleManager.DisplayOrientation.PORTRAIT;
+    return window.Orientation.PORTRAIT;
   }
 
   /**
