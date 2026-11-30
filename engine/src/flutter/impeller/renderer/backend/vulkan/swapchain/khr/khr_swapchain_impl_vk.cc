@@ -4,6 +4,10 @@
 
 #include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_impl_vk.h"
 
+#include <string>
+
+#include "flutter/fml/logging.h"
+#include "flutter/fml/trace_event.h"
 #include "fml/synchronization/semaphore.h"
 #include "impeller/base/validation.h"
 #include "impeller/core/formats.h"
@@ -19,6 +23,13 @@
 namespace impeller {
 
 static constexpr size_t kMaxFramesInFlight = 2u;
+
+// SwapchainAcquireFailed/SwapchainPresentFailed "code" arg values: 1 =
+// fence wait, 2 = invalid image index; vk::Result codes (negative) are
+// passed through on the acquire/present result branches. Trace analysis
+// relies on these values; keep them stable.
+static constexpr int kSwapchainAcquireFailedCodeFenceWait = 1;
+static constexpr int kSwapchainAcquireFailedCodeInvalidIndex = 2;
 
 struct KHRFrameSynchronizerVK {
   vk::UniqueFence acquire;
@@ -159,7 +170,7 @@ KHRSwapchainImplVK::KHRSwapchainImplVK(const std::shared_ptr<Context>& context,
     return;
   }
 
-const auto format = ChooseSurfaceFormat(
+  const auto format = ChooseSurfaceFormat(
       formats, vk_context.GetCapabilities()->GetDefaultColorFormat());
   if (!format.has_value()) {
     VALIDATION_LOG << "Swapchain has no supported formats.";
@@ -168,13 +179,15 @@ const auto format = ChooseSurfaceFormat(
 #ifdef FML_OS_OHOS
   PixelFormat offscreen_format;
   if (format.value().format == vk::Format::eA2B10G10R10UnormPack32) {
-    FML_LOG(INFO) << "OHOS: Swapchain uses A2B10G10R10UnormPack32 (wide gamut), "
-                  << "offscreen uses kR8G8B8A8UNormInt (high alpha precision)";
+    FML_LOG(INFO)
+        << "OHOS: Swapchain uses A2B10G10R10UnormPack32 (wide gamut), "
+        << "offscreen uses kR8G8B8A8UNormInt (high alpha precision)";
     offscreen_format = PixelFormat::kR8G8B8A8UNormInt;
   } else {
     offscreen_format = ToPixelFormat(format.value().format);
     FML_LOG(INFO) << "OHOS: Swapchain uses non-wide-gamut format, "
-                  << "offscreen uses same format: " << PixelFormatToString(offscreen_format);
+                  << "offscreen uses same format: "
+                  << PixelFormatToString(offscreen_format);
   }
   vk_context.SetOffscreenFormat(offscreen_format);
 #else
@@ -401,6 +414,22 @@ std::shared_ptr<Context> KHRSwapchainImplVK::GetContext() const {
   return context_.lock();
 }
 
+void KHRSwapchainImplVK::RecordAcquireFailure(const std::string& reason,
+                                              int32_t code) {
+  FML_LOG(ERROR) << "SwapchainAcquire failure (seq=" << acquire_seq_
+                 << "): " << reason;
+  TRACE_EVENT2_INT("impeller", "SwapchainAcquireFailed", "code", code, "seq",
+                   acquire_seq_);
+}
+
+void KHRSwapchainImplVK::RecordPresentFailure(const std::string& reason,
+                                              int32_t code) {
+  FML_LOG(ERROR) << "SwapchainPresent failure (seq=" << acquire_seq_
+                 << "): " << reason;
+  TRACE_EVENT2_INT("impeller", "SwapchainPresentFailed", "code", code, "seq",
+                   acquire_seq_);
+}
+
 KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   auto context_strong = context_.lock();
   if (!context_strong) {
@@ -408,6 +437,8 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   }
 
   const auto& context = ContextVK::Cast(*context_strong);
+
+  acquire_seq_++;
 
   current_frame_ = (current_frame_ + 1u) % synchronizers_.size();
 
@@ -417,7 +448,8 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   /// Wait on the host for the synchronizer fence.
   ///
   if (!sync->WaitForFence(context.GetDevice())) {
-    VALIDATION_LOG << "Could not wait for fence.";
+    RecordAcquireFailure("Could not wait for fence.",
+                         kSwapchainAcquireFailedCodeFenceWait);
     return KHRSwapchainImplVK::AcquireResult{};
   }
 
@@ -439,24 +471,43 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
     case vk::Result::eSuccess:
       // Keep going.
       break;
-    case vk::Result::eSuboptimalKHR:
-    case vk::Result::eErrorOutOfDateKHR:
-      // A recoverable error. Just say we are out of date.
+    case vk::Result::eSuboptimalKHR: {
+      // VK_SUBOPTIMAL_KHR is a success code: the image was acquired and
+      // can still be presented, the swapchain is merely in a suboptimal
+      // state (e.g. every frame while rotated, given we aren't doing
+      // Vulkan pre-rotation). Don't record an acquire failure; log at a
+      // non-error level and keep the out-of-date flow, matching the
+      // silent break on the Present() side.
+      FML_LOG(WARNING) << "SwapchainAcquire suboptimal (seq=" << acquire_seq_
+                       << "): image acquired, swapchain suboptimal; "
+                          "treating as out of date";
       return AcquireResult{true /* out of date */};
-      break;
-    case vk::Result::eErrorSurfaceLostKHR:
+    }
+    case vk::Result::eErrorOutOfDateKHR: {
+      // A recoverable error. Just say we are out of date.
+      RecordAcquireFailure(vk::to_string(acq_result),
+                           static_cast<int32_t>(acq_result));
+      return AcquireResult{true /* out of date */};
+    }
+    case vk::Result::eErrorSurfaceLostKHR: {
       // This error code is returned by Android for some situations that are
       // recoverable but do not require recreating the swapchain.
+      RecordAcquireFailure(vk::to_string(acq_result),
+                           static_cast<int32_t>(acq_result));
       return AcquireResult{false /* out of date */};
-    default:
+    }
+    default: {
       // An unrecoverable error.
-      VALIDATION_LOG << "Could not acquire next swapchain image: "
-                     << vk::to_string(acq_result);
+      RecordAcquireFailure("Could not acquire next swapchain image: " +
+                               vk::to_string(acq_result),
+                           static_cast<int32_t>(acq_result));
       return AcquireResult{false /* out of date */};
+    }
   }
 
   if (index >= images_.size()) {
-    VALIDATION_LOG << "Swapchain returned an invalid image index.";
+    RecordAcquireFailure("Swapchain returned an invalid image index.",
+                         kSwapchainAcquireFailedCodeInvalidIndex);
     return KHRSwapchainImplVK::AcquireResult{};
   }
 
@@ -502,8 +553,9 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
       submit_info.setCommandBuffers(vk_cmd_buffer);
       auto result = context.GetGraphicsQueue()->Submit(submit_info, nullptr);
       if (result != vk::Result::eSuccess) {
-        VALIDATION_LOG << "Submit Swapchain Image Write Barrier Failed: "
-                       << vk::to_string(result);
+        RecordAcquireFailure("Submit Swapchain Image Write Barrier Failed: " +
+                                 vk::to_string(result),
+                             static_cast<int32_t>(result));
       }
     } else {
       VALIDATION_LOG << "Command Buffer End Failed: " << vk::to_string(end_ret);
@@ -590,8 +642,9 @@ bool KHRSwapchainImplVK::Present(
     auto result =
         context.GetGraphicsQueue()->Submit(submit_info, *sync->acquire);
     if (result != vk::Result::eSuccess) {
-      VALIDATION_LOG << "Could not wait on render semaphore: "
-                     << vk::to_string(result);
+      RecordPresentFailure(
+          "Could not wait on render semaphore: " + vk::to_string(result),
+          static_cast<int32_t>(result));
       return false;
     }
     sync->acquire_fence_pending = true;
@@ -626,6 +679,12 @@ bool KHRSwapchainImplVK::Present(
   auto result = context.GetGraphicsQueue()->Present(present_info);
 
   switch (result) {
+    case vk::Result::eSuccess:
+      // The frame went through acquire and present: reset the failure
+      // sequence number so it indexes the failing frame within the
+      // current failure episode instead of growing without bound.
+      acquire_seq_ = 0;
+      break;
     case vk::Result::eErrorOutOfDateKHR:
       // Caller will recreate the impl on acquisition, not submission.
       [[fallthrough]];
@@ -638,11 +697,11 @@ bool KHRSwapchainImplVK::Present(
       // still need to handle the case where the swapchain signals that
       // it's suboptimal (i.e. every frame when we are rotated given we
       // aren't doing Vulkan pre-rotation).
-      [[fallthrough]];
-    case vk::Result::eSuccess:
       break;
     default:
-      VALIDATION_LOG << "Could not present queue: " << vk::to_string(result);
+      RecordPresentFailure("Could not present queue: " + vk::to_string(result),
+                           static_cast<int32_t>(result));
+      // An unrecoverable error.
       break;
   }
 

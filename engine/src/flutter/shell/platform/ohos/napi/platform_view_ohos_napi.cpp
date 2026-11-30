@@ -1556,7 +1556,7 @@ napi_value PlatformViewOHOSNapi::nativeAttach(napi_env env,
   napi_value argv[1];
   status = napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
   if (status != napi_ok) {
-    FML_DLOG(ERROR) << "nativeAttach Failed to get napiObjec info";
+    FML_LOG(ERROR) << "nativeAttach Failed to get napiObjec info";
   }
 
   std::shared_ptr<PlatformViewOHOSNapi> napi_facade =
@@ -1566,7 +1566,7 @@ napi_value PlatformViewOHOSNapi::nativeAttach(napi_env env,
   uv_loop_t* platform_loop = nullptr;
   status = napi_get_uv_event_loop(env, &platform_loop);
   if (status != napi_ok) {
-    FML_DLOG(ERROR) << "nativeAttach napi_get_uv_event_loop  fail";
+    FML_LOG(ERROR) << "nativeAttach napi_get_uv_event_loop  fail";
   }
 
   if (napi_facade == nullptr) {
@@ -3258,26 +3258,26 @@ napi_value PlatformViewOHOSNapi::nativeXComponentAttachFlutterEngine(
   int64_t shell_holder;
   ret = napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   if (ret != napi_ok) {
-    FML_DLOG(ERROR)
+    FML_LOG(ERROR)
         << "nativeXComponentAttachFlutterEngine napi_get_cb_info error:" << ret;
     return nullptr;
   }
 
   if (fml::napi::GetString(env, args[0], xcomponent_id) != 0) {
-    FML_DLOG(ERROR)
+    FML_LOG(ERROR)
         << "nativeXComponentAttachFlutterEngine xcomponent_id GetString error";
     return nullptr;
   }
 
   ret = napi_get_value_int64(env, args[1], &shell_holder);
   if (ret != napi_ok) {
-    FML_DLOG(ERROR) << "nativeXComponentAttachFlutterEngine shell_holder "
-                       "napi_get_value_int64 error";
+    FML_LOG(ERROR) << "nativeXComponentAttachFlutterEngine shell_holder "
+                      "napi_get_value_int64 error";
     return nullptr;
   }
   std::string shell_holder_str = std::to_string(shell_holder);
 
-  LOGD(
+  LOGI(
       "nativeXComponentAttachFlutterEngine xcomponent_id: %{public}s, "
       "shell_holder: %{public}ld ",
       xcomponent_id.c_str(), shell_holder);
@@ -3364,23 +3364,23 @@ napi_value PlatformViewOHOSNapi::nativeXComponentDetachFlutterEngine(
   int64_t shell_holder;
   ret = napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   if (ret != napi_ok) {
-    FML_DLOG(ERROR)
-        << "nativeXComponentAttachFlutterEngine napi_get_cb_info error:" << ret;
+    FML_LOG(ERROR)
+        << "nativeXComponentDetachFlutterEngine napi_get_cb_info error:" << ret;
     return nullptr;
   }
   if (fml::napi::GetString(env, args[0], xcomponent_id) != 0) {
-    FML_DLOG(ERROR)
-        << "nativeXComponentAttachFlutterEngine xcomponent_id GetString error";
+    FML_LOG(ERROR)
+        << "nativeXComponentDetachFlutterEngine xcomponent_id GetString error";
     return nullptr;
   }
   ret = napi_get_value_int64(env, args[1], &shell_holder);
   if (ret != napi_ok) {
-    FML_DLOG(ERROR) << "nativeXComponentAttachFlutterEngine shell_holder "
-                       "napi_get_value_int64 error";
+    FML_LOG(ERROR) << "nativeXComponentDetachFlutterEngine shell_holder "
+                      "napi_get_value_int64 error";
     return nullptr;
   }
 
-  LOGD("nativeXComponentDetachFlutterEngine xcomponent_id: %{public}s",
+  LOGI("nativeXComponentDetachFlutterEngine xcomponent_id: %{public}s",
        xcomponent_id.c_str());
   XComponentAdapter::GetInstance()->DetachFlutterEngine(xcomponent_id);
   return nullptr;

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "impeller/geometry/size.h"
 #include "impeller/renderer/backend/vulkan/swapchain/swapchain_transients_vk.h"
@@ -75,6 +76,18 @@ class KHRSwapchainImplVK final
   void SetRenderArea(std::optional<IRect> area) { render_area_ = area; };
 
  private:
+  // Buffer-chain observability: logs every acquire/present failure with
+  // the failure reason and the acquire sequence number, so any surviving
+  // log line is complete evidence; also emits the failure trace slice
+  // (code + seq) so call sites do not repeat trace boilerplate.
+  void RecordAcquireFailure(const std::string& reason, int32_t code);
+  void RecordPresentFailure(const std::string& reason, int32_t code);
+
+  // Indexes the failing frame within the current failure episode; reset
+  // after every fully presented frame, so the counter stays bounded and
+  // cannot overflow.
+  uint64_t acquire_seq_ = 0;
+
   std::weak_ptr<Context> context_;
   vk::UniqueSurfaceKHR surface_;
   vk::Format surface_format_ = vk::Format::eUndefined;
