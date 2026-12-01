@@ -9,12 +9,12 @@
 # launching the next shard as soon as a slot frees. The queue orders heavy
 # shards first so the long poles start immediately.
 #
-# Rationale (2026-11): the previous wave design launched 18 shards in three
-# bursts on a 4U8G executor, which exhausted memory/CPU and produced hangs
-# and resource-contention test failures. The pool caps the concurrency at
-# UT_MAX_CONCURRENT (default 10, sized for an 8U16G executor) so the load
-# stays within the machine's capacity; the queue order preserves the
-# heavy-first priority of the old waves.
+# Rationale (2026-11): wave and pool schedulers measured identical wall
+# clocks on the same job; the pool form is kept as the vehicle for
+# changed-path shard selection (C4/runIf below) and as a peak-load knob
+# (UT_MAX_CONCURRENT). The cap is sized to
+# keep every long shard in the first launch batch (see pool-size below):
+# it bounds peak load, never the critical path.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FLUTTER_ROOT="$SCRIPT_DIR/../.."
@@ -99,13 +99,24 @@ if should_skip_dart_shards "$CHANGED_FILES"; then
 fi
 
 # --- Concurrent shard pool size ---
-# Sized for an 8U16G executor: ~10 concurrent flutter test processes stay
-# within 16GB RAM while keeping ~8 cores busy. Override via the
-# UT_MAX_CONCURRENT environment variable if the executor class changes.
+# 18 = the 13 heavy shards (3 libraries + 4 non_material + 6 widgets)
+# plus the 5 long medium shards (tool_tests_commands, misc, analyze,
+# misc2, widget_extras). The cap must keep every long shard in the
+# first batch: with the 23-shard layout, anything queued behind the
+# heavy wave only starts once a ~12-min heavy slot frees, which pushes
+# the wall clock back out (only <=0.6-min light shards may stay
+# queued, which is what the 5 queued entries are). Override via the
+# UT_MAX_CONCURRENT environment variable if the shard layout changes.
 # Validated: 0/negative would deadlock the launch loop (>= always true), a
-# non-numeric value silently disables the cap entirely — both fall back to 10.
-MAX_CONCURRENT="${UT_MAX_CONCURRENT:-10}"
-[[ "$MAX_CONCURRENT" =~ ^[1-9][0-9]*$ ]] || MAX_CONCURRENT=10
+# non-numeric value silently disables the cap entirely — both fall back to 18.
+#
+# Memory: this cap is also the peak-RAM bound. One in-flight shard peaks
+# near 3.6GB (~2.5GB compile spike, then a cores/2-wide flutter_tester
+# fanout during the test phase), so smaller-memory hosts running this
+# suite locally must lower it to fit - measured safe ceiling on a 46GB
+# workstation: 10 (UT_MAX_CONCURRENT=10 bash ci/test.sh).
+MAX_CONCURRENT="${UT_MAX_CONCURRENT:-18}"
+[[ "$MAX_CONCURRENT" =~ ^[1-9][0-9]*$ ]] || MAX_CONCURRENT=18
 
 # Coverage artifacts and per-shard diagnostics from previous builds would
 # pollute this build's merged report (the workspace is reused across
