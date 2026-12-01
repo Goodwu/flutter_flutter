@@ -32,10 +32,14 @@ prepare_cipd() {
     # Touch is pure mtime keep-alive for the next build (takes minutes on
     # network storage), so run it in the background without blocking the pipeline.
     # touch -c: skip files that vanish mid-run instead of recreating them.
+    # The result (exit status + finish time) is logged into Archive/out so the
+    # completion evidence lands in the uploaded artifact tarball, since the
+    # background process outlives the job log.
     log_info "Refreshing CIPD cache timestamps"
-    local touch_log="/tmp/cipd_cache_touch.log"
+    mkdir -p "${WORK_DIR}/Archive/out"
+    local touch_log="${WORK_DIR}/Archive/out/cipd_cache_touch.log"
     echo "$ find $CIPD_CACHE_DIR -type f -exec touch -c {} +"
-    nohup bash -c "find $CIPD_CACHE_DIR -type f -exec touch -c {} +" >"$touch_log" 2>&1 &
+    nohup bash -c "{ find $CIPD_CACHE_DIR -type f -exec touch -c {} + && echo TOUCH_OK || echo TOUCH_FAIL; date '+%F %T'; } >'$touch_log' 2>&1" >/dev/null 2>&1 &
     log_info "Touch running in background (PID: $!), log: $touch_log"
 
     if [[ ! -d "$PROJECT_DIR/cipd" ]]; then
