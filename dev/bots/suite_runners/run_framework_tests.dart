@@ -26,12 +26,22 @@ Future<void> frameworkTestsRunner() async {
     if (isOhosCi) {
       final String? widgetSubshard = Platform.environment['OHOS_WIDGETS_SUBSHARD'];
       if (widgetSubshard != null) {
+        // recursive: keep subdirectory structure in the paths — a
+        // non-recursive listing with basename would silently drop nested
+        // tests (same defect the material pool had) once upstream adds
+        // subdirectories under test/widgets.
         widgetTests = Directory(path.join(flutterRoot, 'packages', 'flutter', 'test', 'widgets'))
-            .listSync(followLinks: false)
+            .listSync(recursive: true, followLinks: false)
             .whereType<File>()
             .where((File f) => f.path.endsWith('_test.dart'))
-            .map<String>((File f) => path.join('test', 'widgets', path.basename(f.path)))
+            .map<String>((File f) {
+              return path.relative(f.path, from: path.join(flutterRoot, 'packages', 'flutter'));
+            })
             .toList();
+        // listSync order is unspecified and filesystem-dependent; sort
+        // before sharding so the file -> subshard mapping stays stable
+        // across runs (material/non_material sort for the same reason).
+        widgetTests.sort();
         widgetTests = selectIndexOfTotalSubshard<String>(
           widgetTests,
           subshardKey: 'OHOS_WIDGETS_SUBSHARD',
@@ -96,12 +106,13 @@ Future<void> frameworkTestsRunner() async {
                 .where((File f) => f.path.endsWith('_test.dart'))
                 .toList()
               ..sort((File a, File b) => a.path.compareTo(b.path));
-        tests = selectIndexOfTotalSubshard<File>(
-          materialFiles,
-          subshardKey: 'OHOS_LIBRARIES_SUBSHARD',
-        ).map<String>((File f) {
-          return path.relative(f.path, from: path.join(flutterRoot, 'packages', 'flutter'));
-        }).toList();
+        tests =
+            selectIndexOfTotalSubshard<File>(
+              materialFiles,
+              subshardKey: 'OHOS_LIBRARIES_SUBSHARD',
+            ).map<String>((File f) {
+              return path.relative(f.path, from: path.join(flutterRoot, 'packages', 'flutter'));
+            }).toList();
       } else if (libSubshard == 'non_material' &&
           Platform.environment['OHOS_NON_MATERIAL_SUBSHARD'] != null) {
         final nonMaterialFiles = <File>[];
@@ -114,7 +125,10 @@ Future<void> frameworkTestsRunner() async {
                 )) {
           nonMaterialFiles.addAll(
             dir
-                .listSync(followLinks: false)
+                // recursive: nested _test.dart files under non-material
+                // top-level test dirs must join the pool too (same defect
+                // the material pool had).
+                .listSync(recursive: true, followLinks: false)
                 .whereType<File>()
                 .where((File f) => f.path.endsWith('_test.dart')),
           );
@@ -383,6 +397,14 @@ Future<void> frameworkTestsRunner() async {
     }
   }
 
+  // OHOS maintenance note: misc/misc2/misc3 (three parallel shards in
+  // run_parallel_shards.sh) are a manually-curated split of upstream's single
+  // framework_tests_misc job. Unlike the libraries split (exclusion-based:
+  // everything except widgets/material, so upstream additions are covered
+  // automatically), the directory lists below are hardcoded — a package
+  // upstream later adds to its misc pool will NOT be picked up
+  // automatically. When syncing with upstream, review the three lists'
+  // coverage. Items not applicable on OHOS are guarded by !isOhosCi below.
   Future<void> runMisc() async {
     printProgress(
       '${green}Running package tests$reset for directories other than packages/flutter (part 1)',
