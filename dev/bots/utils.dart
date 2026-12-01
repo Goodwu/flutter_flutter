@@ -59,6 +59,20 @@ final String reset = hasColor ? '\x1B[0m' : '';
 final String exe = Platform.isWindows ? '.exe' : '';
 final String bat = Platform.isWindows ? '.bat' : '';
 final String flutterRoot = path.dirname(path.dirname(path.dirname(path.fromUri(Platform.script))));
+
+Directory _resolveOhosOutputDir(fs.FileSystem fileSystem, String root) {
+  final String ohosOutputSub = Platform.environment['TEST_OUTPUT_SUBDIR'] ?? '';
+  final Directory ohosOutputDir = fileSystem.directory(
+    ohosOutputSub.isEmpty
+        ? path.join(root, 'test_output')
+        : path.join(root, 'test_output', ohosOutputSub),
+  );
+  if (!ohosOutputDir.existsSync()) {
+    ohosOutputDir.createSync(recursive: true);
+  }
+  return ohosOutputDir;
+}
+
 final String flutter = path.join(flutterRoot, 'bin', 'flutter$bat');
 final String dart = path.join(flutterRoot, 'bin', 'cache', 'dart-sdk', 'bin', 'dart$exe');
 final String pubCache = path.join(flutterRoot, '.pub-cache');
@@ -502,10 +516,7 @@ Future<void> runDartTest(
   final test = TestFileReporterResults.fromFile(metricFile); // --file-reporter name
 
   if (isOhosCi) {
-    final Directory ohosOutputDir = fileSystem.directory(path.join(flutterRoot, 'test_output'));
-    if (!ohosOutputDir.existsSync()) {
-      ohosOutputDir.createSync();
-    }
+    final Directory ohosOutputDir = _resolveOhosOutputDir(fileSystem, flutterRoot);
     final File ohosErrorLog = fileSystem.file(path.join(ohosOutputDir.path, 'error_$suffix.log'));
     ohosErrorLog.writeAsStringSync(json.encode(test.errors));
     if (metricFile.existsSync()) {
@@ -526,12 +537,7 @@ Future<void> runDartTest(
       if (testList.isNotEmpty) {
         final String testJson = json.encode(testList);
         if (isOhosCi) {
-          final Directory ohosOutputDir = fileSystem.directory(
-            path.join(flutterRoot, 'test_output'),
-          );
-          if (!ohosOutputDir.existsSync()) {
-            ohosOutputDir.createSync();
-          }
+          final Directory ohosOutputDir = _resolveOhosOutputDir(fileSystem, flutterRoot);
           final File ohosTestResults = fileSystem.file(
             path.join(ohosOutputDir.path, 'test_results_$suffix.json'),
           );
@@ -625,10 +631,7 @@ Future<void> runFlutterTest(
   // https://github.com/flutter/flutter/issues/146003
   if (!dryRun) {
     if (isOhosCi && metricFile.existsSync()) {
-      final Directory ohosOutputDir = fileSystem.directory(path.join(flutterRoot, 'test_output'));
-      if (!ohosOutputDir.existsSync()) {
-        ohosOutputDir.createSync();
-      }
+      final Directory ohosOutputDir = _resolveOhosOutputDir(fileSystem, flutterRoot);
       metricFile.copySync(path.join(ohosOutputDir.path, 'metrics_$suffix.json'));
     }
     if (metricFile.existsSync()) {
