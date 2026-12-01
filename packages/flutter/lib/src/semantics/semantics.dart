@@ -1032,6 +1032,84 @@ final class SemanticsLabelBuilder {
   }
 }
 
+/// One text run of a rich-text paragraph, reported for a11y automation
+/// testing (OHOS Inspector `$attrs`) so that each run can be inspected on
+/// its own, like the Span children of an ArkUI Text.
+///
+/// `text` is the text of the run, as laid out. `fontSize` is the size (in
+/// logical pixels) the run sets itself, or the framework default when it sets
+/// none (what it inherits is not reported). `paragraph` identifies the
+/// paragraph the run belongs to (`ohosRegisterParagraph`), so the Inspector
+/// can highlight the text where it is laid out even when the paragraph is
+/// merged into a larger node.
+@internal
+typedef SemanticsTextSpan = ({String text, double fontSize, int paragraph});
+
+/// The most runs a node reports; the engine rejects more.
+@internal
+const int kMaxOhosTextSpans = 64;
+
+/// The most boxes a node reports; the engine rejects more.
+@internal
+const int kMaxOhosInspectorBoxes = 64;
+
+/// A colored or decorated box the OHOS Inspector shows as a synthetic child
+/// node of [node], the node that absorbed it: [rect] is the box bounds in the
+/// coordinate space of the semantics tree and [color] its `#AARRGGBB`
+/// background color, transparent when the box paints no solid color.
+@internal
+typedef OhosInspectorBox = ({SemanticsNode node, Rect rect, int color});
+
+/// What the rendering layer collected outside the semantics configurations for
+/// one semantics update: the Inspector [boxes], for each registered paragraph
+/// (by [SemanticsTextSpan.paragraph]) its [paragraphRects] in the coordinate
+/// space of the semantics tree, and the [backgrounds] the Inspector shows for
+/// the nodes that stand for a decoration a box below was merged through.
+@internal
+typedef OhosInspectorExtras = ({
+  List<OhosInspectorBox> boxes,
+  Map<int, Rect> paragraphRects,
+  Map<SemanticsNode, int> backgrounds,
+});
+
+/// The a11y automation-test attributes a [SemanticsNode] reports through the
+/// OHOS Inspector sidecar.
+@internal
+typedef OhosSemanticsAttributes = ({
+  double? fontSize,
+  int? backgroundColor,
+  List<SemanticsTextSpan>? textSpans,
+  bool isTextSpan,
+  bool? scrollable,
+  List<OhosInspectorBox>? boxes,
+});
+
+/// The sidecar attributes of [data]; the Inspector boxes are attached by the
+/// binding, which collects them outside the semantics configuration.
+@internal
+OhosSemanticsAttributes ohosAttributesOf(SemanticsData data) {
+  return (
+    fontSize: data.fontSize,
+    backgroundColor: data.backgroundColor,
+    textSpans: data.textSpans,
+    isTextSpan: data.isTextSpan,
+    scrollable: data.scrollable,
+    boxes: null,
+  );
+}
+
+/// The runs of [b] appended to [a] when a configuration absorbs another one,
+/// the way labels are appended, within [kMaxOhosTextSpans].
+List<SemanticsTextSpan>? _ohosConcatSpans(List<SemanticsTextSpan>? a, List<SemanticsTextSpan>? b) {
+  if (b == null || b.isEmpty) {
+    return a;
+  }
+  if (a == null || a.isEmpty) {
+    return b;
+  }
+  return <SemanticsTextSpan>[...a, ...b].take(kMaxOhosTextSpans).toList();
+}
+
 /// Summary information about a [SemanticsNode] object.
 ///
 /// A semantics node might [SemanticsNode.mergeAllDescendantsIntoThisNode],
@@ -1059,6 +1137,9 @@ class SemanticsData with Diagnosticable {
     required this.tooltip,
     this.fontSize,
     this.backgroundColor,
+    this.textSpans,
+    this.isTextSpan = false,
+    this.scrollable,
     required this.textDirection,
     required this.rect,
     required this.textSelection,
@@ -1120,6 +1201,23 @@ class SemanticsData with Diagnosticable {
   /// The solid background color (0xAARRGGBB) reported for a11y automation
   /// testing, or null when no solid background applies.
   final int? backgroundColor;
+
+  /// The text runs of the rich-text paragraph owned by this node, or null
+  /// when it carries no rich text. Like the Span children of an ArkUI Text,
+  /// each run reports only its own text and font size, laid out in its
+  /// paragraph's rect, or in the node's until the paragraph is laid out.
+  @internal
+  final List<SemanticsTextSpan>? textSpans;
+
+  /// Whether this node is a text run of a rich-text paragraph, shown as a
+  /// Span node by the OHOS Inspector.
+  @internal
+  final bool isTextSpan;
+
+  /// Whether the OHOS Inspector reports this node as scrollable, following
+  /// ArkUI rather than the available scroll actions; null when unset.
+  @internal
+  final bool? scrollable;
 
   /// A bit field of [SemanticsFlag]s that apply to this node.
   @Deprecated(
@@ -1460,6 +1558,9 @@ class SemanticsData with Diagnosticable {
     properties.add(StringProperty('maxValue', maxValue, defaultValue: null));
     properties.add(DoubleProperty('fontSize', fontSize, defaultValue: null));
     properties.add(IntProperty('backgroundColor', backgroundColor, defaultValue: null));
+    properties.add(IterableProperty<SemanticsTextSpan>('textSpans', textSpans, defaultValue: null));
+    properties.add(DiagnosticsProperty<bool>('isTextSpan', isTextSpan, defaultValue: false));
+    properties.add(DiagnosticsProperty<bool?>('scrollable', scrollable, defaultValue: null));
   }
 
   @override
@@ -1502,7 +1603,10 @@ class SemanticsData with Diagnosticable {
         other.minValue == minValue &&
         other.maxValue == maxValue &&
         other.fontSize == fontSize &&
-        other.backgroundColor == backgroundColor;
+        other.backgroundColor == backgroundColor &&
+        listEquals(other.textSpans, textSpans) &&
+        other.isTextSpan == isTextSpan &&
+        other.scrollable == scrollable;
   }
 
   @override
@@ -1544,6 +1648,9 @@ class SemanticsData with Diagnosticable {
       maxValue,
       fontSize,
       backgroundColor,
+      textSpans == null ? null : Object.hashAll(textSpans!),
+      isTextSpan,
+      scrollable,
     ),
   );
 
@@ -3374,6 +3481,9 @@ class SemanticsNode with DiagnosticableTreeMixin {
         _maxValue != config._maxValue ||
         _fontSize != config.fontSize ||
         _backgroundColor != config.backgroundColor ||
+        !listEquals(_textSpans, config.textSpans) ||
+        _isTextSpan != config.isTextSpan ||
+        _scrollable != config.scrollable ||
         !mapEquals<CustomSemanticsAction, VoidCallback>(
           _customSemanticsActions,
           config._customSemanticsActions,
@@ -3382,6 +3492,33 @@ class SemanticsNode with DiagnosticableTreeMixin {
 
   double? _fontSize;
   int? _backgroundColor;
+  Object? _ohosColorSource;
+  List<SemanticsTextSpan>? _textSpans;
+  bool _isTextSpan = false;
+  bool? _scrollable;
+
+  /// The render object whose box reported this node's [SemanticsData.backgroundColor]:
+  /// the node's own, or the one a merged descendant kept when its colors were
+  /// merged. Null when no registered box did, so the Inspector reports the
+  /// color it finds only once.
+  @internal
+  Object? get ohosColorSource {
+    if (_backgroundColor != null) {
+      return _ohosColorSource;
+    }
+    if (!mergeAllDescendantsIntoThisNode) {
+      return null;
+    }
+    Object? source;
+    _visitDescendants((SemanticsNode node) {
+      if (node._backgroundColor != null) {
+        source = node._ohosColorSource;
+        return false;
+      }
+      return true;
+    });
+    return source;
+  }
 
   // TAGS, LABELS, ACTIONS
 
@@ -3741,6 +3878,10 @@ class SemanticsNode with DiagnosticableTreeMixin {
     _tooltip = config.tooltip;
     _fontSize = config.fontSize;
     _backgroundColor = config.backgroundColor;
+    _ohosColorSource = config.ohosColorSource;
+    _textSpans = config.textSpans;
+    _isTextSpan = config.isTextSpan;
+    _scrollable = config.scrollable;
     _hintOverrides = config.hintOverrides;
     _flags = config._flags;
     _textDirection = config.textDirection;
@@ -3833,6 +3974,8 @@ class SemanticsNode with DiagnosticableTreeMixin {
     String? maxValue = _maxValue;
     double? fontSize = _fontSize;
     int? backgroundColor = _backgroundColor;
+    List<SemanticsTextSpan>? textSpans = _textSpans;
+    bool? scrollable = _scrollable;
     for (final CustomSemanticsAction action in _customSemanticsActions.keys) {
       customSemanticsActionIds.add(CustomSemanticsAction.getIdentifier(action));
     }
@@ -3870,6 +4013,8 @@ class SemanticsNode with DiagnosticableTreeMixin {
         currentValueLength ??= node._currentValueLength;
         fontSize ??= node._fontSize;
         backgroundColor ??= node._backgroundColor;
+        textSpans = _ohosConcatSpans(textSpans, node._textSpans);
+        scrollable ??= node._scrollable;
         linkUrl ??= node._linkUrl;
         headingLevel = _mergeHeadingLevels(
           sourceLevel: node._headingLevel,
@@ -4000,6 +4145,9 @@ class SemanticsNode with DiagnosticableTreeMixin {
       maxValue: maxValue,
       fontSize: fontSize,
       backgroundColor: backgroundColor,
+      textSpans: textSpans,
+      isTextSpan: _isTextSpan,
+      scrollable: scrollable,
     );
   }
 
@@ -4059,11 +4207,19 @@ class SemanticsNode with DiagnosticableTreeMixin {
   void _addToUpdate(
     SemanticsUpdateBuilder builder,
     Set<int> customSemanticsActionIdsUpdate,
-    Map<int, (double?, int?)>? ohosAttributes,
+    Map<int, OhosSemanticsAttributes>? ohosAttributes,
   ) {
     assert(_dirty || _isTraversalParent);
     final SemanticsData data = getSemanticsData();
-    ohosAttributes?[id] = (data.fontSize, data.backgroundColor);
+    if (ohosAttributes != null) {
+      ohosAttributes[id] = ohosAttributesOf(data);
+      // Sent with the update: the engine is told whether the node has runs.
+      if (data.textSpans == null) {
+        owner?.ohosNodesWithRuns.remove(this);
+      } else {
+        owner?.ohosNodesWithRuns.add(this);
+      }
+    }
     assert(() {
       final FlutterError? error = _DebugSemanticsRoleChecks._checkSemanticsData(this);
       if (error != null) {
@@ -4884,8 +5040,9 @@ class SemanticsOwner extends ChangeNotifier {
   final SemanticsUpdateCallback onSemanticsUpdate;
 
   /// The attributes serialized alongside the current OHOS semantics update.
-  Map<int, (double?, int?)>? get ohosSemanticsAttributes => _ohosSemanticsAttributes;
-  Map<int, (double?, int?)>? _ohosSemanticsAttributes;
+  @internal
+  Map<int, OhosSemanticsAttributes>? get ohosSemanticsAttributes => _ohosSemanticsAttributes;
+  Map<int, OhosSemanticsAttributes>? _ohosSemanticsAttributes;
 
   static int _nextOhosSemanticsEpoch = 0;
 
@@ -4895,6 +5052,41 @@ class SemanticsOwner extends ChangeNotifier {
 
   /// Returns the next sequence number for this owner's OHOS updates.
   int nextOhosSemanticsSequence() => ++_ohosSemanticsSequence;
+
+  /// The nodes whose last OHOS inspector sidecar message carried boxes: the
+  /// next message repeats those that no longer have any, so that the engine
+  /// drops the synthetic nodes it added for them.
+  @internal
+  Set<SemanticsNode> ohosNodesWithBoxes = <SemanticsNode>{};
+
+  /// The nodes the engine was last told of with runs in the OHOS inspector
+  /// sidecar messages: a node that gets dirty joins or leaves them with what
+  /// it reports, and one that stays is sent again when only an ancestor of it
+  /// gets dirty, for its runs to follow the node.
+  @internal
+  Set<SemanticsNode> ohosNodesWithRuns = <SemanticsNode>{};
+
+  /// The view that last sent this owner's OHOS inspector attributes, null
+  /// until one did and once the owner is disposed.
+  @internal
+  int? ohosViewId;
+
+  /// Whether the inspector boxes registered for this owner changed since its
+  /// last sidecar message. Only a semantics update sends one, and a box can
+  /// appear or go without anything in the semantics tree changing.
+  @internal
+  bool ohosExtrasDirty = false;
+
+  /// Whether the semantics tree of this owner was rebuilt since its last
+  /// sidecar message: a box may have left it or joined it, which no node
+  /// getting dirty and no box being registered tells.
+  @internal
+  bool ohosTreeRebuilt = false;
+
+  /// The number of inspector boxes the last sidecar message of this owner
+  /// carried.
+  @internal
+  int ohosBoxCount = 0;
 
   final Set<SemanticsNode> _dirtyNodes = <SemanticsNode>{};
   final Map<int, SemanticsNode> _nodes = <int, SemanticsNode>{};
@@ -4910,6 +5102,7 @@ class SemanticsOwner extends ChangeNotifier {
   @override
   void dispose() {
     assert(debugMaybeDispatchDisposed(this));
+    ohosViewId = null;
     _dirtyNodes.clear();
     _nodes.clear();
     _detachedNodes.clear();
@@ -5019,8 +5212,8 @@ class SemanticsOwner extends ChangeNotifier {
 
     visitedNodes.sort((SemanticsNode a, SemanticsNode b) => a.depth - b.depth);
     final SemanticsUpdateBuilder builder = SemanticsBinding.instance.createSemanticsUpdateBuilder();
-    final Map<int, (double?, int?)>? ohosAttributes = ohosSemanticsEnabled
-        ? <int, (double?, int?)>{}
+    final Map<int, OhosSemanticsAttributes>? ohosAttributes = ohosSemanticsEnabled
+        ? <int, OhosSemanticsAttributes>{}
         : null;
 
     final updatedVisitedNodes = <SemanticsNode>[];
@@ -5343,6 +5536,47 @@ class SemanticsConfiguration {
     _backgroundColor = value;
     _hasBeenAnnotated = true;
   }
+
+  /// The render object whose box reported [backgroundColor], for the OHOS
+  /// Inspector: the box the node formed by this configuration must not report
+  /// a second time. Kept with the color when configurations are absorbed.
+  @internal
+  Object? get ohosColorSource => _ohosColorSource;
+  Object? _ohosColorSource;
+  @internal
+  set ohosColorSource(Object? value) {
+    _ohosColorSource = value;
+  }
+
+  /// The text runs of a rich-text paragraph, each with its own [fontSize]
+  /// and text, or null when this configuration carries no rich text.
+  ///
+  /// Collected automatically from text render objects with more than one text
+  /// run for accessibility automation testing (reported via OHOS Inspector
+  /// `$attrs`, where each run becomes a child node laid out in its
+  /// paragraph's rect, or in the owner's until the paragraph is laid out).
+  /// Only text runs are collected: an inline placeholder shows up only when
+  /// its own subtree forms a node.
+  @internal
+  List<SemanticsTextSpan>? get textSpans => _textSpans;
+  List<SemanticsTextSpan>? _textSpans;
+  @internal
+  set textSpans(List<SemanticsTextSpan>? value) {
+    _textSpans = value;
+    _hasBeenAnnotated = true;
+  }
+
+  /// Whether the owning node is a text run of a rich-text paragraph, shown as
+  /// a Span node by the OHOS Inspector. Only set on nodes that exist in their
+  /// own right; never merged into an ancestor.
+  @internal
+  bool isTextSpan = false;
+
+  /// Whether the OHOS Inspector reports the owning node as scrollable,
+  /// following ArkUI semantics instead of the available scroll actions.
+  /// Null leaves it to the scroll actions.
+  @internal
+  bool? scrollable;
 
   /// Whether this configuration is empty.
   ///
@@ -6876,7 +7110,14 @@ class SemanticsConfiguration {
     _maxValueLength ??= child._maxValueLength;
     _currentValueLength ??= child._currentValueLength;
     _fontSize ??= child._fontSize;
-    _backgroundColor ??= child._backgroundColor;
+    final int? backgroundColor = _backgroundColor ?? child._backgroundColor;
+    if (backgroundColor != _backgroundColor) {
+      // The first color wins, and with it the box the Inspector got it from.
+      _ohosColorSource = child._ohosColorSource;
+    }
+    _backgroundColor = backgroundColor;
+    _textSpans = _ohosConcatSpans(_textSpans, child._textSpans);
+    scrollable ??= child.scrollable;
     // A node cannot have both `_traversalChildIdentifier` and
     // `_traversalParentIdentifier` not null.
     if (_traversalChildIdentifier == null) {
@@ -6976,6 +7217,10 @@ class SemanticsConfiguration {
       .._tooltip = _tooltip
       .._fontSize = _fontSize
       .._backgroundColor = _backgroundColor
+      .._ohosColorSource = _ohosColorSource
+      .._textSpans = _textSpans
+      ..isTextSpan = isTextSpan
+      ..scrollable = scrollable
       .._flags = _flags
       .._tagsForChildren = _tagsForChildren
       .._textSelection = _textSelection

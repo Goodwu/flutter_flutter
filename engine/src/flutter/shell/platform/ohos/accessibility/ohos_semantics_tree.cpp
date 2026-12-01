@@ -37,6 +37,12 @@ void SemanticsTree::ClearInspectorAttributes() {
   for (auto& entry : all_semantics_nodes_) {
     entry.second->fontSize = std::nan("");
     entry.second->backgroundColor = -1;
+    entry.second->textSpans.clear();
+    entry.second->isTextSpan = false;
+    entry.second->scrollable = -1;
+    entry.second->boxes.clear();
+    entry.second->hasParagraphRect = false;
+    entry.second->paragraphRect = SkRect::MakeEmpty();
   }
 }
 

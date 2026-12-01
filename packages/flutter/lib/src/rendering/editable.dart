@@ -19,6 +19,7 @@ import 'custom_paint.dart';
 import 'layer.dart';
 import 'layout_helper.dart';
 import 'object.dart';
+import 'ohos_inspector.dart';
 import 'paragraph.dart';
 import 'viewport_offset.dart';
 
@@ -269,7 +270,7 @@ class RenderEditable extends RenderBox
         RelayoutWhenSystemFontsChangeMixin,
         ContainerRenderObjectMixin<RenderBox, TextParentData>,
         RenderInlineChildrenContainerDefaults
-    implements TextLayoutMetrics {
+    implements TextLayoutMetrics, OhosInlinePlaceholderHost {
   /// Creates a render object that implements the visual aspects of a text field.
   ///
   /// The [textAlign] argument defaults to [TextAlign.start].
@@ -1342,12 +1343,10 @@ class RenderEditable extends RenderBox
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
     // A11y automation-test attribute (OHOS Inspector `$attrs`): the
-    // effective font size of this editable text, in logical pixels. When an
-    // ambient style exists without an explicit font size, fall back to the
-    // framework default (14.0); no style at all leaves it unreported.
+    // editable's own style's font size, like an ArkUI Text; no style at all
+    // leaves it unreported.
     if (ohosSemanticsEnabled) {
-      final TextStyle? style = _textPainter.text!.style;
-      config.fontSize = style == null ? null : (style.fontSize ?? 14.0);
+      config.fontSize = ohosReportedFontSize(_textPainter.text!.style);
     }
     _semanticsInfo = _textPainter.text!.getSemanticsInformation();
     // TODO(chunhtai): the macOS does not provide a public API to support text

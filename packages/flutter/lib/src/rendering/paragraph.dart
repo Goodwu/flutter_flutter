@@ -25,11 +25,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
+import '../semantics/semantics.dart';
 import 'box.dart';
 import 'debug.dart';
 import 'layer.dart';
 import 'layout_helper.dart';
 import 'object.dart';
+import 'ohos_inspector.dart';
 import 'selection.dart';
 
 /// The start and end positions for a text boundary.
@@ -327,7 +329,8 @@ class RenderParagraph extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, TextParentData>,
         RenderInlineChildrenContainerDefaults,
-        RelayoutWhenSystemFontsChangeMixin {
+        RelayoutWhenSystemFontsChangeMixin
+    implements OhosInlinePlaceholderHost {
   /// Creates a paragraph render object.
   ///
   /// The [maxLines] property may be null (and indeed defaults to null), but if
@@ -1192,11 +1195,27 @@ class RenderParagraph extends RenderBox
       needsChildConfigurationsDelegate = needsChildConfigurationsDelegate || info.isPlaceholder;
     }
 
+    // A11y automation-test attribute (OHOS Inspector `$attrs`): like an
+    // ArkUI Text, the paragraph reports its own style's font size (the root
+    // span style, framework default 14.0 when unset) whatever its runs set,
+    // except a root that only wraps a single run, which reports that run's.
+    if (ohosSemanticsEnabled) {
+      config.fontSize = ohosParagraphFontSize(text);
+      _ohosRunFontSizes = _ohosExplicitRunFontSizes();
+    }
     if (needsAssembleSemanticsNode) {
+      // The runs become real child nodes in assembleSemanticsNode, each
+      // reporting its own font size as a Span node.
       config.explicitChildNodes = true;
       config.isSemanticBoundary = true;
     } else if (needsChildConfigurationsDelegate) {
       config.childConfigurationsDelegate = _childSemanticsConfigurationsDelegate;
+      if (ohosSemanticsEnabled) {
+        // The runs merge into this node, so they are reported as virtual Span
+        // children; a placeholder is left out and shows up only when its own
+        // subtree forms a node.
+        config.textSpans = _ohosTextSpans();
+      }
     } else {
       if (_cachedAttributedLabels == null) {
         final buffer = StringBuffer();
@@ -1224,15 +1243,97 @@ class RenderParagraph extends RenderBox
       }
       config.attributedLabel = _cachedAttributedLabels![0];
       config.textDirection = textDirection;
-      // A11y automation-test attribute (OHOS Inspector `$attrs`): the
-      // effective font size of this paragraph, in logical pixels. When an
-      // ambient style exists without an explicit font size, fall back to the
-      // framework default (14.0); no style at all leaves it unreported.
       if (ohosSemanticsEnabled) {
-        final TextStyle? style = text.style;
-        config.fontSize = style == null ? null : (style.fontSize ?? 14.0);
+        config.textSpans = _ohosTextSpans();
       }
     }
+  }
+
+  // Rich text is reported run by run for the OHOS Inspector, which shows each
+  // run as a child node within this paragraph's rect. Like ArkUI Spans, a run
+  // reports the size it sets itself and the default size otherwise, never what
+  // it inherits; runs beyond kMaxOhosTextSpans and empty runs are left out,
+  // and so are inline placeholders, which only show up when their own subtree
+  // forms a node.
+
+  // Explicit font sizes of the runs in `_semanticsInfo` order, null for a run
+  // that sets none; null altogether when the runs cannot be lined up.
+  List<double?>? _ohosRunFontSizes;
+
+  List<double?>? _ohosExplicitRunFontSizes() {
+    final List<InlineSpan> runs = ohosTextRuns(text);
+    final List<InlineSpanSemanticsInformation> infos = _semanticsInfo!;
+    if (runs.length != infos.length) {
+      return null;
+    }
+    return <double?>[
+      for (final InlineSpan run in runs)
+        if (run is TextSpan) run.style?.fontSize else null,
+    ];
+  }
+
+  // The explicit font size of the run laid out at [offset].
+  double? _ohosFontSizeAt(int offset, List<double?> sizes) {
+    var start = 0;
+    for (var i = 0; i < sizes.length; i++) {
+      final int end = start + _semanticsInfo![i].text.length;
+      if (offset < end) {
+        return sizes[i];
+      }
+      start = end;
+    }
+    return null;
+  }
+
+  // The runs at indices [first, last) of `_semanticsInfo`, each tagged with
+  // this paragraph so the Inspector can attach its rect once laid out; null
+  // when fewer than two runs remain, since a single run needs no child node
+  // of its own, unless [single] asks for exactly that one.
+  List<SemanticsTextSpan>? _ohosTextSpans([int first = 0, int? last, bool single = false]) {
+    final List<double?>? sizes = _ohosRunFontSizes;
+    if (sizes == null) {
+      return null;
+    }
+    final List<InlineSpanSemanticsInformation> infos = _semanticsInfo!;
+    last ??= infos.length;
+    final runs = <({String text, double fontSize})>[];
+    for (var i = first; i < last && runs.length < kMaxOhosTextSpans; i++) {
+      if (infos[i].isPlaceholder || infos[i].text.isEmpty) {
+        continue;
+      }
+      runs.add((text: infos[i].text, fontSize: sizes[i] ?? kDefaultFontSize));
+    }
+    if (runs.length < (single ? 1 : 2)) {
+      return null;
+    }
+    // Registered only once it reports runs, under the owner it has then: a
+    // single-run text never costs the Inspector a transform.
+    _ohosParagraphTag = ohosRegisterParagraph(this);
+    return <SemanticsTextSpan>[
+      for (final ({String text, double fontSize}) run in runs)
+        (text: run.text, fontSize: run.fontSize, paragraph: _ohosParagraphTag),
+    ];
+  }
+
+  // Identifies this paragraph among the ones registered for the Inspector.
+  int _ohosParagraphTag = -1;
+
+  // The non-empty runs laid out in the text range [start, end), as an index
+  // range into `_semanticsInfo`.
+  (int, int) _ohosRunRange(int start, int end) {
+    final List<InlineSpanSemanticsInformation> infos = _semanticsInfo!;
+    var offset = 0;
+    int? first;
+    var last = 0;
+    for (var i = 0; i < infos.length; i++) {
+      final int runEnd = offset + infos[i].text.length;
+      if (infos[i].text.isNotEmpty && runEnd > start && offset < end) {
+        first ??= i;
+        last = i + 1;
+      }
+      offset = runEnd;
+    }
+    return (first ?? 0, last);
   }
 
   ChildSemanticsConfigurationsResult _childSemanticsConfigurationsDelegate(
@@ -1380,6 +1481,30 @@ class RenderParagraph extends RenderBox
             info.semanticsLabel ?? info.text,
             attributes: info.stringAttributes,
           );
+        if (ohosSemanticsEnabled) {
+          // Like an ArkUI Text with Spans: a run the framework split into a node
+          // of its own shows as a Span carrying its size, while a group of runs
+          // it merged into one node shows as a text node whose runs are virtual
+          // Span children, each with its own size.
+          final (int, int) range = _ohosRunRange(selection.baseOffset, selection.extentOffset);
+          final List<SemanticsTextSpan>? runs = _ohosTextSpans(range.$1, range.$2);
+          if (runs == null) {
+            final List<double?>? sizes = _ohosRunFontSizes;
+            configuration
+              ..fontSize = sizes == null
+                  ? null
+                  : (_ohosFontSizeAt(selection.baseOffset, sizes) ?? kDefaultFontSize)
+              ..isTextSpan = true
+              // The node's own run: through it the Inspector lays the Span
+              // over its paragraph's rect, and a node merging this one in
+              // still shows the run among its own.
+              ..textSpans = _ohosTextSpans(range.$1, range.$2, true);
+          } else {
+            configuration
+              ..fontSize = ohosReportedFontSize(text.style)
+              ..textSpans = runs;
+          }
+        }
         switch (info.recognizer) {
           case TapGestureRecognizer(onTap: final VoidCallback? handler):
           case DoubleTapGestureRecognizer(onDoubleTap: final VoidCallback? handler):

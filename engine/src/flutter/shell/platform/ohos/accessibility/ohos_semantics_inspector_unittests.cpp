@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -201,6 +202,145 @@ TEST(OhosSemanticsInspectorTest, RecursiveTreeInTraversalOrder) {
   EXPECT_NE(json.find("{\"$type\": \"Button\""), std::string::npos);
   // Traversal order: Text ($ID 2) must come before Button ($ID 3).
   EXPECT_LT(json.find("\"$ID\": 2"), json.find("\"$ID\": 3"));
+}
+
+TEST(OhosSemanticsInspectorTest, RichTextRunsBecomeVirtualChildren) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* paragraph = source.AddNode(15);
+  paragraph->componentType = OHWidgetName::kTextWidgetName;
+  paragraph->setAbsoluteRect(0.0f, 72.0f, 720.0f, 1208.0f);
+  paragraph->fontSize = 24.0;
+  paragraph->label = "Hello World";
+  // Like an ArkUI Span, each run shares the paragraph's rect.
+  paragraph->textSpans = {{"Hello", 24.0}, {"World", std::nan("")}};
+  source.root_id = 15;
+
+  EXPECT_EQ(
+      BuildInspectorTreeJson(source),
+      "[{\"$type\": \"Text\",\"$ID\": 15,\"type\": \"build-in\","
+      "\"$rect\": \"[0.00, 72.00],[720.00,1208.00]\",\"$debugLine\": \"\","
+      "\"$attrs\": {\"text\": \"Hello World\",\"clickable\": false,"
+      "\"scrollable\": false,\"fontSize\": 24.0},\"$children\": ["
+      "{\"$type\": \"Span\",\"$ID\": -16000,\"type\": \"build-in\","
+      "\"$rect\": \"[0.00, 72.00],[720.00,1208.00]\",\"$debugLine\": \"\","
+      "\"$attrs\": {\"text\": \"Hello\",\"clickable\": false,"
+      "\"scrollable\": false,\"fontSize\": 24.0},\"$children\": []},"
+      "{\"$type\": \"Span\",\"$ID\": -16001,\"type\": \"build-in\","
+      "\"$rect\": \"[0.00, 72.00],[720.00,1208.00]\",\"$debugLine\": \"\","
+      "\"$attrs\": {\"text\": \"World\",\"clickable\": false,"
+      "\"scrollable\": false},\"$children\": []}]}]");
+}
+
+TEST(OhosSemanticsInspectorTest, RunRectsAndBoxesFollowTheSidecar) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* card = source.AddNode(7);
+  card->componentType = OHWidgetName::kTextWidgetName;
+  // The node that absorbed the paragraph is bigger than the paragraph.
+  card->setAbsoluteRect(0.0f, 0.0f, 300.0f, 200.0f);
+  card->label = "Hi!";
+  // A run with its own rect is laid out there; one without takes the
+  // node's. Boxes follow, as View nodes in the second half of the id stride.
+  card->textSpans = {
+      {"Hi", 24.0, SkRect::MakeLTRB(40.0f, 40.0f, 260.0f, 82.0f), true},
+      {"!", 24.0}};
+  card->boxes = {{SkRect::MakeLTRB(10.0f, 10.0f, 110.0f, 60.0f), 0xFF222222},
+                 {SkRect::MakeLTRB(0.0f, 0.0f, 1.0f, 1.0f), -1}};
+  source.root_id = 7;
+
+  EXPECT_EQ(BuildInspectorTreeJson(source),
+            "[{\"$type\": \"Text\",\"$ID\": 7,\"type\": \"build-in\","
+            "\"$rect\": \"[0.00, 0.00],[300.00,200.00]\",\"$debugLine\": \"\","
+            "\"$attrs\": {\"text\": \"Hi!\",\"clickable\": false,"
+            "\"scrollable\": false},\"$children\": ["
+            "{\"$type\": \"Span\",\"$ID\": -8000,\"type\": \"build-in\","
+            "\"$rect\": \"[40.00, 40.00],[260.00,82.00]\",\"$debugLine\": \"\","
+            "\"$attrs\": {\"text\": \"Hi\",\"clickable\": false,"
+            "\"scrollable\": false,\"fontSize\": 24.0},\"$children\": []},"
+            "{\"$type\": \"Span\",\"$ID\": -8001,\"type\": \"build-in\","
+            "\"$rect\": \"[0.00, 0.00],[300.00,200.00]\",\"$debugLine\": \"\","
+            "\"$attrs\": {\"text\": \"!\",\"clickable\": false,"
+            "\"scrollable\": false,\"fontSize\": 24.0},\"$children\": []},"
+            "{\"$type\": \"View\",\"$ID\": -8500,\"type\": \"build-in\","
+            "\"$rect\": \"[10.00, 10.00],[110.00,60.00]\",\"$debugLine\": \"\","
+            "\"$attrs\": {\"clickable\": false,\"scrollable\": false,"
+            "\"backgroundColor\": \"#FF222222\"},\"$children\": []},"
+            "{\"$type\": \"View\",\"$ID\": -8501,\"type\": \"build-in\","
+            "\"$rect\": \"[0.00, 0.00],[1.00,1.00]\",\"$debugLine\": \"\","
+            "\"$attrs\": {\"clickable\": false,\"scrollable\": "
+            "false},\"$children\": []}]}]");
+}
+
+TEST(OhosSemanticsInspectorTest, VirtualNodesFollowRealChildren) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* card = source.AddNode(7);
+  card->componentType = OHWidgetName::kTextWidgetName;
+  card->setAbsoluteRect(0.0f, 0.0f, 300.0f, 200.0f);
+  card->label = "Hi!";
+  card->fontSize = 24.0;
+  // Like a page body: a real child node, then the virtual ones, in one array.
+  card->textSpans = {
+      {"Hi", 24.0, SkRect::MakeLTRB(40.0f, 40.0f, 260.0f, 82.0f), true},
+      {"!", 24.0}};
+  card->boxes = {{SkRect::MakeLTRB(10.0f, 10.0f, 110.0f, 60.0f), 0xFF222222}};
+  SemanticsNodeExtend* child = source.AddNode(8);
+  child->componentType = OHWidgetName::kTextWidgetName;
+  child->setAbsoluteRect(0.0f, 0.0f, 100.0f, 50.0f);
+  child->label = "child";
+  source.SetChildren(7, {8});
+  source.root_id = 7;
+
+  rapidjson::Document document;
+  document.Parse(BuildInspectorTreeJson(source).c_str());
+  ASSERT_FALSE(document.HasParseError());
+  const auto& children = document[0]["$children"];
+  ASSERT_EQ(children.Size(), 4u);
+  EXPECT_EQ(children[0]["$ID"].GetInt(), 8);
+  EXPECT_STREQ(children[0]["$attrs"]["text"].GetString(), "child");
+  EXPECT_EQ(children[1]["$ID"].GetInt(), -8000);
+  EXPECT_STREQ(children[1]["$type"].GetString(), "Span");
+  EXPECT_EQ(children[2]["$ID"].GetInt(), -8001);
+  EXPECT_EQ(children[3]["$ID"].GetInt(), -8500);
+  EXPECT_STREQ(children[3]["$type"].GetString(), "View");
+}
+
+TEST(OhosSemanticsInspectorTest, DropsOversizedRunAndKeepsValidJson) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* paragraph = source.AddNode(1);
+  paragraph->textSpans = {{"a", 14.0}, {std::string(4194304, '\n'), 14.0}};
+  source.root_id = 1;
+
+  // The run that blows the byte budget is rolled back; the rest stays valid.
+  const std::string json = BuildInspectorTreeJson(source);
+  EXPECT_LT(json.size(), 4194304u);
+  EXPECT_EQ(json.find(",]"), std::string::npos);
+  EXPECT_NE(json.find("\"truncated\":true"), std::string::npos);
+  EXPECT_NE(json.find("\"text\": \"a\""), std::string::npos);
+  rapidjson::Document document;
+  document.Parse(json.c_str());
+  EXPECT_FALSE(document.HasParseError());
+  EXPECT_EQ(document[0]["$children"].Size(), 1u);
+}
+
+TEST(OhosSemanticsInspectorTest, SnapshotOffsetsVirtualChildren) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* paragraph = source.AddNode(0);
+  paragraph->componentType = OHWidgetName::kTextWidgetName;
+  paragraph->setAbsoluteRect(0.0f, 0.0f, 100.0f, 50.0f);
+  paragraph->textSpans = {{"a", 14.0}};
+  source.root_id = 0;
+  InspectorSnapshot snapshot;
+  snapshot.Publish(source);
+
+  const std::string json = *snapshot.Read(ArkUI_IntOffset{5, 7});
+  // The paragraph and its run node share the rect, so both take the offset.
+  const std::string offset_rect = "\"$rect\": \"[5.00, 7.00],[105.00,57.00]\"";
+  size_t occurrences = 0;
+  for (auto pos = json.find(offset_rect); pos != std::string::npos;
+       pos = json.find(offset_rect, pos + 1)) {
+    ++occurrences;
+  }
+  EXPECT_EQ(occurrences, 2u);
+  EXPECT_NE(json.find("\"$ID\": -1000"), std::string::npos);
 }
 
 TEST(OhosSemanticsInspectorTest, EscapesUserControlledStrings) {
@@ -473,6 +613,110 @@ TEST(OhosSemanticsInspectorTest, FailedRegistrationDoesNotRetainContext) {
 
 TEST(OhosSemanticsInspectorTest, RegisterRejectsNullBridge) {
   EXPECT_EQ(RegisterInspectorTreeGetter(nullptr, nullptr), -1);
+}
+
+TEST(OhosSemanticsInspectorTest, TextSpanNodesShowAsSpan) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* paragraph = source.AddNode(1);
+  paragraph->componentType = OHWidgetName::kTextWidgetName;
+  SemanticsNodeExtend* run = source.AddNode(2);
+  run->componentType = OHWidgetName::kTextWidgetName;
+  run->isTextSpan = true;
+  run->fontSize = 22.0;
+  run->label = "link";
+  source.SetChildren(1, {2});
+  source.root_id = 1;
+
+  const std::string json = BuildInspectorTreeJson(source);
+  EXPECT_EQ(json.find("\"$type\": \"Span\""),
+            json.rfind("\"$type\": \"Span\""));
+  EXPECT_NE(json.find("\"$type\": \"Span\",\"$ID\": 2"), std::string::npos);
+  EXPECT_NE(json.find("\"text\": \"link\",\"clickable\": false,"
+                      "\"scrollable\": false,\"fontSize\": 22.0"),
+            std::string::npos);
+}
+
+TEST(OhosSemanticsInspectorTest, SpanNodeLaysOverItsParagraphRect) {
+  constexpr SkRect kParagraphRect =
+      SkRect::MakeLTRB(0.0f, 0.0f, 300.0f, 200.0f);
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* paragraph = source.AddNode(1);
+  paragraph->componentType = OHWidgetName::kTextWidgetName;
+  SemanticsNodeExtend* run = source.AddNode(2);
+  run->componentType = OHWidgetName::kTextWidgetName;
+  run->isTextSpan = true;
+  run->fontSize = 22.0;
+  run->label = "link";
+  // The node's own rect is the line the run is laid out on. A Span highlights
+  // its whole paragraph, so the framework reports the rect of that one.
+  run->setAbsoluteRect(10.0f, 30.0f, 60.0f, 50.0f);
+  run->hasParagraphRect = true;
+  run->paragraphRect = kParagraphRect;
+  source.SetChildren(1, {2});
+  source.root_id = 1;
+
+  const std::string json = BuildInspectorTreeJson(source);
+  EXPECT_NE(json.find("\"$type\": \"Span\",\"$ID\": 2,\"type\": \"build-in\","
+                      "\"$rect\": \"[0.00, 0.00],[300.00,200.00]\""),
+            std::string::npos);
+}
+
+TEST(OhosSemanticsInspectorTest, VirtualNodeIdsStayWithinInt32) {
+  // A parent at the largest id that gets virtual children, with as many boxes
+  // as a node may carry: the last of them keeps a margin to INT32_MIN that
+  // the stride, the box base and the per-node cap must never eat into.
+  constexpr int32_t kSpanIdStride = 1000;
+  constexpr int32_t kMaxParentId =
+      std::numeric_limits<int32_t>::max() / kSpanIdStride - 1;
+  constexpr int32_t kBoxIdBase = kSpanIdStride / 2;
+  constexpr size_t kMaxBoxesPerNode = 64;
+  constexpr int32_t kLastBox = static_cast<int32_t>(kMaxBoxesPerNode) - 1;
+  constexpr int32_t kLastSpanId = -(kMaxParentId + 1) * kSpanIdStride;
+  constexpr int32_t kLastBoxId = kLastSpanId - kBoxIdBase - kLastBox;
+  constexpr int64_t kBoxColor = 0xFF222222;
+  const SkRect kBoxRect = SkRect::MakeLTRB(0.0f, 0.0f, 1.0f, 1.0f);
+  static_assert(kLastBoxId > std::numeric_limits<int32_t>::min());
+
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* parent = source.AddNode(kMaxParentId);
+  parent->boxes.assign(kMaxBoxesPerNode, InspectorBox{kBoxRect, kBoxColor});
+  source.root_id = kMaxParentId;
+  const std::string json = BuildInspectorTreeJson(source);
+  EXPECT_NE(json.find("\"$ID\": " + std::to_string(kLastBoxId)),
+            std::string::npos);
+
+  // One id beyond, no virtual child at all rather than an id that overflows.
+  MockInspectorTreeSource beyond;
+  SemanticsNodeExtend* huge = beyond.AddNode(kMaxParentId + 1);
+  huge->boxes.assign(1, InspectorBox{kBoxRect, kBoxColor});
+  beyond.root_id = kMaxParentId + 1;
+  EXPECT_EQ(BuildInspectorTreeJson(beyond).find("\"$ID\": -"),
+            std::string::npos);
+}
+
+TEST(OhosSemanticsInspectorTest, ScrollableOverrideWinsOverScrollActions) {
+  MockInspectorTreeSource source;
+  SemanticsNodeExtend* overridden = source.AddNode(21);
+  overridden->actions = static_cast<int32_t>(SemanticsAction::kScrollUp);
+  overridden->scrollable = 0;
+  SemanticsNodeExtend* fitted = source.AddNode(22);
+  fitted->scrollable = 1;
+  source.root_id = 21;
+  source.SetChildren(21, {22});
+
+  const std::string json = BuildInspectorTreeJson(source);
+  // Node 21 has scroll actions but the framework says it is not scrollable;
+  // node 22 has no actions but the framework says it is.
+  EXPECT_NE(json.find("\"$ID\": 21,\"type\": \"build-in\","
+                      "\"$rect\": \"[0.00, 0.00],[0.00,0.00]\","
+                      "\"$debugLine\": \"\",\"$attrs\": {"
+                      "\"clickable\": false,\"scrollable\": false}"),
+            std::string::npos);
+  EXPECT_NE(json.find("\"$ID\": 22,\"type\": \"build-in\","
+                      "\"$rect\": \"[0.00, 0.00],[0.00,0.00]\","
+                      "\"$debugLine\": \"\",\"$attrs\": {"
+                      "\"clickable\": false,\"scrollable\": true}"),
+            std::string::npos);
 }
 
 }  // namespace

@@ -116,6 +116,54 @@ TEST(InspectorSidecarTest, ValidatesBoundedMessages) {
   ASSERT_TRUE(ParseInspectorSidecar(nullable.data(), nullable.size(), &parsed));
   EXPECT_TRUE(std::isnan(parsed.nodes[0].font_size));
   EXPECT_EQ(parsed.nodes[0].background_color, -1);
+  EXPECT_TRUE(parsed.nodes[0].spans.empty());
+}
+
+// Rich-text runs are optional and follow the node's three base members.
+TEST(InspectorSidecarTest, ValidatesSpanAndOptionalMembers) {
+  const std::string with_spans =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":24,"backgroundColor":null,"spans":[)"
+      "{\"text\":\"a\\\"b\",\"fontSize\":24},"
+      R"({"text":"c","fontSize":null}]}]})";
+  InspectorSidecarUpdate parsed;
+  ASSERT_TRUE(
+      ParseInspectorSidecar(with_spans.data(), with_spans.size(), &parsed));
+  ASSERT_EQ(parsed.nodes[0].spans.size(), 2u);
+  EXPECT_EQ(parsed.nodes[0].spans[0].text, "a\"b");
+  EXPECT_DOUBLE_EQ(parsed.nodes[0].spans[0].fontSize, 24.0);
+  EXPECT_TRUE(std::isnan(parsed.nodes[0].spans[1].fontSize));
+
+  const std::string text_not_string =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("spans":[{"text":7,"fontSize":1}]}]})";
+  EXPECT_FALSE(
+      ValidateInspectorSidecar(text_not_string.data(), text_not_string.size()));
+  const std::string negative_font =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("spans":[{"text":"a","fontSize":-1}]}]})";
+  EXPECT_FALSE(
+      ValidateInspectorSidecar(negative_font.data(), negative_font.size()));
+  const std::string extra_member =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("spans":[{"text":"a","fontSize":null,"x":1}]}]})";
+  EXPECT_FALSE(
+      ValidateInspectorSidecar(extra_member.data(), extra_member.size()));
+  // A repeated optional member is a malformed message and must be rejected.
+  const std::string duplicate_optional =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("scrollable":true,"scrollable":false}]})";
+  EXPECT_FALSE(ValidateInspectorSidecar(duplicate_optional.data(),
+                                        duplicate_optional.size()));
+  const std::string spans_not_array =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,"spans":7}]})";
+  EXPECT_FALSE(
+      ValidateInspectorSidecar(spans_not_array.data(), spans_not_array.size()));
 }
 
 TEST_F(PlatformMessageHandlerOHOSTest, InspectorSidecarCompletesResponse) {
@@ -309,6 +357,180 @@ TEST_F(PlatformMessageHandlerOHOSTest,
   // Correct id=1 should trigger the callback
   handler_->InvokePlatformMessageEmptyResponseCallback(1);
   EXPECT_TRUE(mock_response->is_complete_empty_called());
+}
+
+TEST(InspectorSidecarTest, ParsesOptionalSpanAndScrollable) {
+  const std::string with_flags =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":22,"backgroundColor":null,"span":true,"scrollable":true},)"
+      R"({"id":9,"fontSize":null,"backgroundColor":null,"scrollable":false}]})";
+  InspectorSidecarUpdate parsed;
+  ASSERT_TRUE(
+      ParseInspectorSidecar(with_flags.data(), with_flags.size(), &parsed));
+  ASSERT_EQ(parsed.nodes.size(), 2u);
+  EXPECT_TRUE(parsed.nodes[0].is_span);
+  EXPECT_EQ(parsed.nodes[0].scrollable, 1);
+  EXPECT_FALSE(parsed.nodes[1].is_span);
+  EXPECT_EQ(parsed.nodes[1].scrollable, 0);
+  // Without the members the defaults leave both to the framework tree.
+  const std::string plain =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null}]})";
+  ASSERT_TRUE(ParseInspectorSidecar(plain.data(), plain.size(), &parsed));
+  EXPECT_FALSE(parsed.nodes[0].is_span);
+  EXPECT_EQ(parsed.nodes[0].scrollable, -1);
+  const std::string not_bool =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,"span":1}]})";
+  EXPECT_FALSE(ValidateInspectorSidecar(not_bool.data(), not_bool.size()));
+  const std::string unknown =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,"spans":[],)"
+      R"("span":false,"scrollable":true,"extra":1}]})";
+  EXPECT_FALSE(ValidateInspectorSidecar(unknown.data(), unknown.size()));
+}
+
+TEST(InspectorSidecarTest, ParsesSpanRectsAndBoxes) {
+  const std::string message =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("spans":[{"text":"a","fontSize":24,"rect":[1,2,3,4.5]},)"
+      R"({"text":"b","fontSize":null}],)"
+      R"("boxes":[{"rect":[10,20,110,70],"backgroundColor":4280427042},)"
+      R"({"rect":[0,0,0,0],"backgroundColor":0}]}]})";
+  InspectorSidecarUpdate parsed;
+  ASSERT_TRUE(ParseInspectorSidecar(message.data(), message.size(), &parsed));
+  ASSERT_EQ(parsed.nodes[0].spans.size(), 2u);
+  EXPECT_TRUE(parsed.nodes[0].spans[0].hasRect);
+  EXPECT_EQ(parsed.nodes[0].spans[0].rect, SkRect::MakeLTRB(1, 2, 3, 4.5f));
+  EXPECT_FALSE(parsed.nodes[0].spans[1].hasRect);
+  ASSERT_EQ(parsed.nodes[0].boxes.size(), 2u);
+  EXPECT_EQ(parsed.nodes[0].boxes[0].rect, SkRect::MakeLTRB(10, 20, 110, 70));
+  EXPECT_EQ(parsed.nodes[0].boxes[0].backgroundColor, 4280427042);
+  EXPECT_EQ(parsed.nodes[0].boxes[1].backgroundColor, 0);
+}
+
+TEST(InspectorSidecarTest, RejectsMalformedRectsAndBoxes) {
+  const auto reject = [](const std::string& members) {
+    const std::string message =
+        R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+        R"({"id":8,"fontSize":1,"backgroundColor":null,)" +
+        members + "}]}";
+    EXPECT_FALSE(ValidateInspectorSidecar(message.data(), message.size()));
+  };
+  // A rect has four finite edges.
+  reject(R"("spans":[{"text":"a","fontSize":1,"rect":[1,2,3]}])");
+  reject(R"("spans":[{"text":"a","fontSize":1,"rect":[1,2,3,"x"]}])");
+  reject(R"("spans":[{"text":"a","fontSize":1,"rect":7}])");
+  // A box has exactly a rect and a non-negative color.
+  reject(R"("boxes":[{"rect":[0,0,1,1],"backgroundColor":-1}])");
+  reject(R"("boxes":[{"rect":[0,0,1,1]}])");
+  reject(R"("boxes":[{"rect":[0,0,1,1],"backgroundColor":1,"x":1}])");
+  reject(R"("boxes":7)");
+}
+
+TEST(InspectorSidecarTest, RejectsMoreThan64RunsOrBoxesPerNode) {
+  std::string spans;
+  std::string boxes;
+  for (int i = 0; i < 65; ++i) {
+    spans += R"({"text":"a","fontSize":1},)";
+    boxes += R"({"rect":[0,0,1,1],"backgroundColor":1},)";
+  }
+  spans.pop_back();
+  boxes.pop_back();
+  for (const std::string& members :
+       {R"("spans":[)" + spans + "]", R"("boxes":[)" + boxes + "]"}) {
+    const std::string message =
+        R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+        R"({"id":8,"fontSize":1,"backgroundColor":null,)" +
+        members + "}]}";
+    EXPECT_FALSE(ValidateInspectorSidecar(message.data(), message.size()));
+  }
+}
+
+TEST(InspectorSidecarTest, AcceptsExactly64RunsOrBoxesPerNode) {
+  // The framework caps runs and boxes at 64 too, so a rich text with more
+  // runs arrives here with exactly that many: the cap is inclusive.
+  constexpr int kEntries = 64;
+  const auto message = [](const std::string& members) {
+    return R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+           R"({"id":8,"fontSize":1,"backgroundColor":null,)" +
+           members + "}]}";
+  };
+  std::string spans;
+  std::string boxes;
+  for (int i = 0; i < kEntries; ++i) {
+    spans += R"({"text":"a","fontSize":1},)";
+    boxes += R"({"rect":[0,0,1,1],"backgroundColor":1},)";
+  }
+  spans.pop_back();
+  boxes.pop_back();
+  for (const std::string& members :
+       {R"("spans":[)" + spans + "]", R"("boxes":[)" + boxes + "]"}) {
+    const std::string text = message(members);
+    InspectorSidecarUpdate parsed;
+    ASSERT_TRUE(ParseInspectorSidecar(text.data(), text.size(), &parsed));
+    EXPECT_EQ(parsed.nodes[0].spans.size() + parsed.nodes[0].boxes.size(),
+              static_cast<size_t>(kEntries));
+  }
+}
+
+TEST(InspectorSidecarTest, RejectsWrongTypesAndBadRects) {
+  const auto message = [](const std::string& node) {
+    return R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)" +
+           node + "]}";
+  };
+  const auto rejected = [&message](const std::string& node) {
+    const std::string text = message(node);
+    EXPECT_FALSE(ValidateInspectorSidecar(text.data(), text.size()));
+  };
+  const std::string base = R"("fontSize":1,"backgroundColor":null)";
+  // scrollable is a boolean or absent.
+  rejected(R"({"id":8,)" + base + R"(,"scrollable":1})");
+  rejected(R"({"id":8,)" + base + R"(,"scrollable":"true"})");
+  // Every base member is required, whatever else the node carries.
+  rejected(R"({"id":8,"backgroundColor":null,"scrollable":true})");
+  rejected(R"({"id":8,"fontSize":1,"scrollable":true})");
+  rejected(R"({"fontSize":1,"backgroundColor":null})");
+  // The rect of a box and of a Span node's paragraph are four finite edges.
+  rejected(R"({"id":8,)" + base +
+           R"(,"boxes":[{"rect":[1,2,3],"backgroundColor":1}])");
+  const std::string rect_as_text = "\"0,0,1,1\"";
+  rejected(R"({"id":8,)" + base + R"(,"boxes":[{"rect":)" + rect_as_text +
+           R"(,"backgroundColor":1}])");
+  rejected(R"({"id":8,)" + base +
+           R"(,"boxes":[{"rect":[1,2,3,null],"backgroundColor":1}])");
+  rejected(R"({"id":8,)" + base + R"(,"span":true,"rect":[1,2,3]})");
+  rejected(R"({"id":8,)" + base + R"(,"span":true,"rect":7})");
+  // The rect belongs to a Span node.
+  rejected(R"({"id":8,)" + base + R"(,"rect":[1,2,3,4]})");
+}
+
+TEST(InspectorSidecarTest, ParsesTheRectOfASpanNodesParagraph) {
+  const std::string message =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":22,"backgroundColor":null,"span":true,)"
+      R"("rect":[1,2,3,4.5]},)"
+      R"({"id":9,"fontSize":22,"backgroundColor":null,"span":true}]})";
+  InspectorSidecarUpdate parsed;
+  ASSERT_TRUE(ParseInspectorSidecar(message.data(), message.size(), &parsed));
+  ASSERT_EQ(parsed.nodes.size(), 2u);
+  EXPECT_TRUE(parsed.nodes[0].has_rect);
+  EXPECT_EQ(parsed.nodes[0].rect, SkRect::MakeLTRB(1, 2, 3, 4.5f));
+  // Absent, the Span node keeps its own rect.
+  EXPECT_FALSE(parsed.nodes[1].has_rect);
+}
+
+TEST(InspectorSidecarTest, KeepsTextAfterAnEmbeddedNul) {
+  // jsonEncode writes U+0000 as "\u0000", so the message carries no raw NUL
+  // byte; the decoded text must not stop at the embedded one.
+  const std::string message =
+      R"({"version":1,"viewId":0,"epoch":1,"sequence":3,"nodes":[)"
+      R"({"id":8,"fontSize":1,"backgroundColor":null,)"
+      R"("spans":[{"text":"A\u0000B","fontSize":1}]}]})";
+  InspectorSidecarUpdate parsed;
+  ASSERT_TRUE(ParseInspectorSidecar(message.data(), message.size(), &parsed));
+  EXPECT_EQ(parsed.nodes[0].spans[0].text, std::string("A\0B", 3));
 }
 
 }  // namespace testing

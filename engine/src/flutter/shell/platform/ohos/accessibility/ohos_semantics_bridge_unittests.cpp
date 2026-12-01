@@ -78,6 +78,29 @@ TEST_F(SemanticsBridgeTest, InspectorSidecarUpdatesSnapshotAndRejectsStale) {
             std::string::npos);
 }
 
+TEST_F(SemanticsBridgeTest, InspectorSidecarAppliesAndClearsTextSpans) {
+  bridge_.inspector_snapshot_ = std::make_shared<InspectorSnapshot>();
+  SemanticsNodeUpdates nodes;
+  SemanticsNode child;
+  child.id = 1;
+  nodes[1] = child;
+  BuildRootWithChildren(nodes, {1});
+  bridge_.UpdateNodeTree(nodes);
+
+  InspectorSidecarNode sidecar_node{1, 24.0, -1, {{"Hi", 24.0}}};
+  InspectorSidecarUpdate update{1, 1, {sidecar_node}};
+  bridge_.ApplyInspectorSidecar(update);
+  ASSERT_EQ(bridge_.tree_.FindNodeById(1)->textSpans.size(), 1u);
+  EXPECT_EQ(bridge_.tree_.FindNodeById(1)->textSpans[0].text, "Hi");
+  EXPECT_NE(bridge_.inspector_snapshot_->Read()->find("\"$type\": \"Span\""),
+            std::string::npos);
+
+  bridge_.ApplyInspectorSidecar({2, 1, {}});
+  EXPECT_TRUE(bridge_.tree_.FindNodeById(1)->textSpans.empty());
+  EXPECT_EQ(bridge_.inspector_snapshot_->Read()->find("\"$type\": \"Span\""),
+            std::string::npos);
+}
+
 TEST_F(SemanticsBridgeTest, InspectorSidecarBuffersNewNodeAndClearsOnEpoch) {
   constexpr uint64_t kNextEpoch = 2;
   constexpr uint64_t kNextSequence = 2;
@@ -682,6 +705,125 @@ TEST_F(SemanticsBridgeTest, SendSemanticsEventAnnounceWithNullMessage) {
       nullptr, ARKUI_ACCESSIBILITY_NATIVE_EVENT_TYPE_ANNOUNCE_FOR_ACCESSIBILITY,
       nullptr);
   SUCCEED();
+}
+
+TEST_F(SemanticsBridgeTest, InspectorSidecarAppliesSpanMarkerAndScrollable) {
+  constexpr uint64_t kEpoch = 1;
+  constexpr uint64_t kNextSequence = 2;
+  constexpr int kNodeId = 1;
+  bridge_.inspector_snapshot_ = std::make_shared<InspectorSnapshot>();
+  SemanticsNodeUpdates nodes;
+  SemanticsNode child;
+  child.id = kNodeId;
+  nodes[kNodeId] = child;
+  BuildRootWithChildren(nodes, {kNodeId});
+  bridge_.UpdateNodeTree(nodes);
+
+  InspectorSidecarNode sidecar_node{kNodeId, std::nan(""), -1, {}, true, 0};
+  bridge_.ApplyInspectorSidecar({kEpoch, 1, {sidecar_node}});
+  SemanticsNodeExtend* node = bridge_.tree_.FindNodeById(kNodeId);
+  EXPECT_TRUE(node->isTextSpan);
+  EXPECT_EQ(node->scrollable, 0);
+  EXPECT_NE(bridge_.inspector_snapshot_->Read()->find("\"$type\": \"Span\""),
+            std::string::npos);
+
+  // Resent in the same epoch without the marker and the override, the node
+  // is a plain one again.
+  bridge_.ApplyInspectorSidecar(
+      {kEpoch,
+       kNextSequence,
+       {InspectorSidecarNode{kNodeId, std::nan(""), -1}}});
+  EXPECT_FALSE(bridge_.tree_.FindNodeById(kNodeId)->isTextSpan);
+  EXPECT_EQ(bridge_.tree_.FindNodeById(kNodeId)->scrollable, -1);
+}
+
+TEST_F(SemanticsBridgeTest, InspectorSidecarRectReplacesTheSpanNodesOwnRect) {
+  constexpr uint64_t kEpoch = 1;
+  constexpr uint64_t kNextSequence = 2;
+  constexpr int kNodeId = 1;
+  constexpr SkRect kParagraphRect =
+      SkRect::MakeLTRB(0.0f, 0.0f, 300.0f, 200.0f);
+  bridge_.inspector_snapshot_ = std::make_shared<InspectorSnapshot>();
+  SemanticsNodeUpdates nodes;
+  SemanticsNode child;
+  child.id = kNodeId;
+  nodes[kNodeId] = child;
+  BuildRootWithChildren(nodes, {kNodeId});
+  bridge_.UpdateNodeTree(nodes);
+
+  // A Span node the framework split out highlights its whole paragraph, the
+  // rect the framework reports for it, not the line the run is laid out on.
+  InspectorSidecarNode sidecar_node{kNodeId, std::nan(""), -1};
+  sidecar_node.is_span = true;
+  sidecar_node.has_rect = true;
+  sidecar_node.rect = kParagraphRect;
+  bridge_.ApplyInspectorSidecar({kEpoch, 1, {sidecar_node}});
+  SemanticsNodeExtend* node = bridge_.tree_.FindNodeById(kNodeId);
+  ASSERT_NE(node, nullptr);
+  EXPECT_TRUE(node->hasParagraphRect);
+  EXPECT_EQ(node->paragraphRect, kParagraphRect);
+  const std::string rect_attribute =
+      "\"$rect\": \"[0.00, 0.00],[300.00,200.00]\"";
+  EXPECT_NE(bridge_.inspector_snapshot_->Read()->find(rect_attribute),
+            std::string::npos);
+
+  // Resent without the rect, the node shows its own again.
+  bridge_.ApplyInspectorSidecar(
+      {kEpoch,
+       kNextSequence,
+       {InspectorSidecarNode{kNodeId, std::nan(""), -1}}});
+  EXPECT_FALSE(node->hasParagraphRect);
+}
+
+TEST_F(SemanticsBridgeTest, InspectorSidecarBuffersRunsAndBoxesUntilTheNode) {
+  bridge_.inspector_snapshot_ = std::make_shared<InspectorSnapshot>();
+  constexpr int kChildId = 2;
+  constexpr uint64_t kEpoch = 1;
+  constexpr uint64_t kNextSequence = 2;
+  constexpr int32_t kSpanIdStride = 1000;
+  constexpr int32_t kBoxIdBase = kSpanIdStride / 2;
+  constexpr int64_t kBoxColor = 0xFF222222;
+  // The update arrives before its node: the runs and boxes wait for it.
+  InspectorSidecarNode sidecar_node{kChildId, 24.0, -1, {{"Hi", 24.0}}};
+  sidecar_node.boxes = {
+      {SkRect::MakeLTRB(0.0f, 0.0f, 10.0f, 10.0f), kBoxColor}};
+  bridge_.ApplyInspectorSidecar({kEpoch, 1, {sidecar_node}});
+  EXPECT_EQ(bridge_.tree_.FindNodeById(kChildId), nullptr);
+
+  SemanticsNodeUpdates nodes;
+  SemanticsNode child;
+  child.id = kChildId;
+  nodes[kChildId] = child;
+  BuildRootWithChildren(nodes, {kChildId});
+  bridge_.UpdateNodeTree(nodes);
+  SemanticsNodeExtend* node = bridge_.tree_.FindNodeById(kChildId);
+  ASSERT_EQ(node->textSpans.size(), 1u);
+  EXPECT_EQ(node->textSpans[0].text, "Hi");
+  ASSERT_EQ(node->boxes.size(), 1u);
+  EXPECT_EQ(node->boxes[0].backgroundColor, kBoxColor);
+  EXPECT_NE(bridge_.inspector_snapshot_->Read()->find("\"$type\": \"Span\""),
+            std::string::npos);
+  // The box is a synthetic node of its own, under an id derived from the
+  // parent's.
+  constexpr int32_t kFirstBoxId = -(kChildId + 1) * kSpanIdStride - kBoxIdBase;
+  const std::string box_header =
+      "\"$type\": \"View\",\"$ID\": " + std::to_string(kFirstBoxId);
+  EXPECT_NE(bridge_.inspector_snapshot_->Read()->find(box_header),
+            std::string::npos);
+
+  // Resent in the same epoch without its runs and boxes, the node loses both,
+  // and the synthetic nodes with them.
+  bridge_.ApplyInspectorSidecar(
+      {kEpoch, kNextSequence, {InspectorSidecarNode{kChildId, 24.0, -1}}});
+  EXPECT_TRUE(bridge_.tree_.FindNodeById(kChildId)->textSpans.empty());
+  EXPECT_TRUE(bridge_.tree_.FindNodeById(kChildId)->boxes.empty());
+  const std::string box_id_header = "\"$ID\": " + std::to_string(kFirstBoxId);
+  EXPECT_EQ(bridge_.inspector_snapshot_->Read()->find(box_id_header),
+            std::string::npos);
+
+  bridge_.ClearInspectorSidecar();
+  EXPECT_TRUE(bridge_.tree_.FindNodeById(kChildId)->textSpans.empty());
+  EXPECT_TRUE(bridge_.tree_.FindNodeById(kChildId)->boxes.empty());
 }
 
 }  // namespace testing

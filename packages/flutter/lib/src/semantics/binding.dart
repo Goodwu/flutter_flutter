@@ -34,6 +34,114 @@ bool get ohosSemanticsEnabled {
   return enabled;
 }
 
+// The most the engine accepts in one sidecar message, over which it drops it
+// whole (`kInspectorSidecarMaxBytes` and `kInspectorSidecarMaxNodes` there).
+const int _kOhosSidecarMaxBytes = 1024 * 1024;
+const int _kOhosSidecarMaxNodes = 10000;
+
+// Room left in a message for its envelope, a few dozen bytes.
+const int _kOhosMessageOverhead = 1024;
+
+const JsonEncoder _ohosJson = JsonEncoder();
+
+ByteData? _ohosMessage(int viewId, SemanticsOwner owner, int sequence, List<String> nodes) {
+  return const StringCodec().encodeMessage(
+    '{"version":1,"viewId":$viewId,"epoch":${owner.ohosSemanticsEpoch},'
+    '"sequence":$sequence,"nodes":[${nodes.join(',')}]}',
+  );
+}
+
+void _ohosSend(ByteData? bytes) {
+  ServicesBinding.instance.defaultBinaryMessenger
+      .send('flutter/ohos_inspector_sidecar_experiment', bytes)
+      ?.ignore();
+}
+
+// The rect as [left, top, right, bottom]; null when unknown, and empty when
+// not finite, which would make the engine reject the whole message.
+List<double>? _ohosRect(Rect? rect) {
+  if (rect == null) {
+    return null;
+  }
+  if (!rect.isFinite) {
+    return const <double>[0, 0, 0, 0];
+  }
+  return <double>[rect.left, rect.top, rect.right, rect.bottom];
+}
+
+final RegExp _ohosSurrogatePattern = RegExp(r'[\uD800-\uDFFF]');
+
+// Replaces unpaired UTF-16 surrogates, which the engine's JSON parser rejects,
+// with U+FFFD so that one broken run cannot drop the whole message.
+String _ohosSanitizedText(String text) {
+  if (!text.contains(_ohosSurrogatePattern)) {
+    return text;
+  }
+  final buffer = StringBuffer();
+  for (var i = 0; i < text.length; i++) {
+    final int unit = text.codeUnitAt(i);
+    if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < text.length) {
+      final int next = text.codeUnitAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        buffer.writeCharCode(unit);
+        buffer.writeCharCode(next);
+        i += 1;
+        continue;
+      }
+    }
+    buffer.writeCharCode(unit >= 0xD800 && unit <= 0xDFFF ? 0xFFFD : unit);
+  }
+  return buffer.toString();
+}
+
+// Whether one of the ancestors of [node] is in [updated], the attributes of
+// the semantics update being sent.
+bool _ohosAncestorUpdated(SemanticsNode node, Map<int, OhosSemanticsAttributes>? updated) {
+  if (updated == null || updated.isEmpty) {
+    return false;
+  }
+  for (SemanticsNode? ancestor = node.parent; ancestor != null; ancestor = ancestor.parent) {
+    if (updated.containsKey(ancestor.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The nodes the engine was last told of with runs, which [nodes] may grow by.
+// The engine moves a node with the transforms of its ancestors, but not the
+// rects of the runs it reports: a node that is not in the message while an
+// ancestor of it is gets sent again with the rects of now.
+Set<SemanticsNode> _ohosRunsSent(
+  SemanticsOwner owner,
+  Map<int, OhosSemanticsAttributes> nodes,
+  Map<int, OhosSemanticsAttributes>? updated,
+) {
+  final sent = <SemanticsNode>{};
+  for (final SemanticsNode node in owner.ohosNodesWithRuns) {
+    if (!identical(node.owner, owner)) {
+      continue;
+    }
+    if (nodes.containsKey(node.id)) {
+      // Sent for another reason: what this message says about the runs counts.
+      if (nodes[node.id]!.textSpans != null) {
+        sent.add(node);
+      }
+      continue;
+    }
+    // The engine still has the runs the node was sent with.
+    sent.add(node);
+    if (_ohosAncestorUpdated(node, updated)) {
+      final OhosSemanticsAttributes again = ohosAttributesOf(node.getSemanticsData());
+      nodes[node.id] = again;
+      if (again.textSpans == null) {
+        sent.remove(node);
+      }
+    }
+  }
+  return sent;
+}
+
 /// The glue between the semantics layer and the Flutter engine.
 mixin SemanticsBinding on BindingBase {
   @override
@@ -71,13 +179,51 @@ mixin SemanticsBinding on BindingBase {
   static SemanticsBinding get instance => BindingBase.checkInstance(_instance);
   static SemanticsBinding? _instance;
 
-  /// Experimental observer for OHOS semantics attribute updates.
-  void Function(int viewId, Map<int, (double?, int?)> nodes)? onOhosSemanticsAttributes;
+  /// Experimental observer for OHOS semantics attribute updates: the attributes
+  /// of the nodes updated by one semantics update, Inspector boxes attached.
+  @internal
+  void Function(int viewId, Map<int, OhosSemanticsAttributes> nodes)? onOhosSemanticsAttributes;
 
-  /// Sends the attributes for a semantics update without affecting that update.
-  void sendOhosSemanticsAttributes(int viewId, SemanticsOwner owner) {
-    final Map<int, (double?, int?)>? nodes = owner.ohosSemanticsAttributes;
-    if (nodes == null) {
+  /// Sends the attributes of a semantics update, with the Inspector [extras]
+  /// collected for [owner], without affecting that update. A node that only
+  /// has boxes keeps its current attributes, and one that had boxes in the
+  /// last message and has none left is sent again, so that the engine drops
+  /// the synthetic nodes it added for them.
+  @internal
+  void sendOhosSemanticsAttributes(int viewId, SemanticsOwner owner, OhosInspectorExtras extras) {
+    // Whatever changed in the boxes so far goes out with this message.
+    owner.ohosExtrasDirty = false;
+    owner.ohosTreeRebuilt = false;
+    owner.ohosBoxCount = extras.boxes.length;
+    owner.ohosViewId = viewId;
+    final Map<int, OhosSemanticsAttributes>? updated = owner.ohosSemanticsAttributes;
+    final Map<int, OhosSemanticsAttributes> nodes = {if (updated != null) ...updated};
+    final boxed = <SemanticsNode>{};
+    for (final OhosInspectorBox box in extras.boxes) {
+      final OhosSemanticsAttributes attributes =
+          nodes[box.node.id] ?? ohosAttributesOf(box.node.getSemanticsData());
+      nodes[box.node.id] = (
+        fontSize: attributes.fontSize,
+        // A node that stands for a decoration shows its color, not the one
+        // the tree gave a box below it.
+        backgroundColor: extras.backgrounds[box.node] ?? attributes.backgroundColor,
+        textSpans: attributes.textSpans,
+        isTextSpan: attributes.isTextSpan,
+        scrollable: attributes.scrollable,
+        boxes: <OhosInspectorBox>[...?attributes.boxes, box].take(kMaxOhosInspectorBoxes).toList(),
+      );
+      boxed.add(box.node);
+    }
+    // The engine replaces the attributes of every node a message carries: a
+    // node repeated without its boxes loses the synthetic nodes they added.
+    for (final SemanticsNode node in owner.ohosNodesWithBoxes) {
+      if (!boxed.contains(node) && identical(node.owner, owner)) {
+        nodes[node.id] = ohosAttributesOf(node.getSemanticsData());
+      }
+    }
+    owner.ohosNodesWithBoxes = boxed;
+    owner.ohosNodesWithRuns = _ohosRunsSent(owner, nodes, updated);
+    if (nodes.isEmpty) {
       return;
     }
     try {
@@ -85,27 +231,91 @@ mixin SemanticsBinding on BindingBase {
     } catch (_) {
       // The experimental observer must never block normal semantics updates.
     }
-    try {
-      final String message = jsonEncode(<String, Object>{
-        'version': 1,
-        'viewId': viewId,
-        'epoch': owner.ohosSemanticsEpoch,
-        'sequence': owner.nextOhosSemanticsSequence(),
-        'nodes': <Map<String, Object?>>[
-          for (final entry in nodes.entries)
-            <String, Object?>{
-              'id': entry.key,
-              'fontSize': entry.value.$1,
-              'backgroundColor': entry.value.$2,
-            },
-        ],
+
+    // One node of the message as JSON, without its runs or without its boxes
+    // once the message has to shrink. The runs of a node the framework split
+    // out carry that node's own entry, which only serves to hand over the
+    // rect of its paragraph.
+    String encodeNode(MapEntry<int, OhosSemanticsAttributes> entry, bool withRuns, bool withBoxes) {
+      final OhosSemanticsAttributes value = entry.value;
+      final List<SemanticsTextSpan>? runs = value.textSpans;
+      final Rect? paragraphRect = runs == null || runs.isEmpty
+          ? null
+          : extras.paragraphRects[runs.first.paragraph];
+      return _ohosJson.convert(<String, Object?>{
+        'id': entry.key,
+        'fontSize': value.fontSize,
+        'backgroundColor': value.backgroundColor,
+        // Rich-text runs, shown as child nodes within the paragraph's rect.
+        // The rect is left out until the paragraph is laid out: an explicit
+        // null would make the engine reject the whole message.
+        if (withRuns && runs != null && !value.isTextSpan)
+          'spans': <Map<String, Object?>>[
+            for (final SemanticsTextSpan span in runs)
+              <String, Object?>{
+                'text': _ohosSanitizedText(span.text),
+                'fontSize': span.fontSize,
+                if (extras.paragraphRects[span.paragraph] case final Rect rect)
+                  'rect': _ohosRect(rect),
+              },
+          ],
+        // A text run the framework split into a real node shows as a Span,
+        // over the rect of its paragraph like the runs merged into a node are.
+        if (value.isTextSpan) 'span': true,
+        if (withRuns && value.isTextSpan && paragraphRect != null) 'rect': _ohosRect(paragraphRect),
+        // ArkUI-style scrollable; absent leaves it to the scroll actions.
+        if (value.scrollable != null) 'scrollable': value.scrollable,
+        // Boxes shown as synthetic child nodes of this node.
+        if (withBoxes && value.boxes != null && value.boxes!.isNotEmpty)
+          'boxes': <Map<String, Object?>>[
+            for (final OhosInspectorBox box in value.boxes!)
+              <String, Object?>{'rect': _ohosRect(box.rect), 'backgroundColor': box.color},
+          ],
       });
-      ServicesBinding.instance.defaultBinaryMessenger
-          .send(
-            'flutter/ohos_inspector_sidecar_experiment',
-            const StringCodec().encodeMessage(message),
-          )
-          ?.ignore();
+    }
+
+    try {
+      final List<MapEntry<int, OhosSemanticsAttributes>> entries = nodes.entries.toList();
+      final parts = <String>[
+        for (final MapEntry<int, OhosSemanticsAttributes> entry in entries)
+          encodeNode(entry, true, true),
+      ];
+      int sequence = owner.nextOhosSemanticsSequence();
+      final ByteData? bytes = _ohosMessage(viewId, owner, sequence, parts);
+      if (bytes != null &&
+          bytes.lengthInBytes <= _kOhosSidecarMaxBytes &&
+          parts.length <= _kOhosSidecarMaxNodes) {
+        _ohosSend(bytes);
+        return;
+      }
+      // The engine drops a message over one of its caps whole: what does not
+      // fit goes in several, and a node too big on its own goes without its
+      // runs, then without its boxes, so that the small attributes always
+      // arrive.
+      var start = 0;
+      while (start < parts.length) {
+        var end = start;
+        int length = _kOhosMessageOverhead;
+        while (end < parts.length && end - start < _kOhosSidecarMaxNodes) {
+          final int partLength = utf8.encode(parts[end]).length + 1;
+          if (end > start && length + partLength > _kOhosSidecarMaxBytes) {
+            break;
+          }
+          length += partLength;
+          end += 1;
+        }
+        List<String> batch = parts.sublist(start, end);
+        if (length > _kOhosSidecarMaxBytes) {
+          String part = encodeNode(entries[start], false, true);
+          if (utf8.encode(part).length + _kOhosMessageOverhead > _kOhosSidecarMaxBytes) {
+            part = encodeNode(entries[start], false, false);
+          }
+          batch = <String>[part];
+        }
+        _ohosSend(_ohosMessage(viewId, owner, sequence, batch));
+        sequence = owner.nextOhosSemanticsSequence();
+        start = end;
+      }
     } catch (_) {
       // Serialization or transport errors must not block normal semantics.
     }

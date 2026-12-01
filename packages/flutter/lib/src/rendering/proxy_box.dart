@@ -22,6 +22,7 @@ import 'image_filter_config.dart';
 import 'layer.dart';
 import 'layout_helper.dart';
 import 'object.dart';
+import 'ohos_inspector.dart';
 
 export 'package:flutter/gestures.dart'
     show PointerCancelEvent, PointerDownEvent, PointerEvent, PointerMoveEvent, PointerUpEvent;
@@ -2424,13 +2425,20 @@ class RenderDecoratedBox extends RenderProxyBox {
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
-    // A11y automation-test attribute (OHOS Inspector `$attrs`): solid
-    // background color only; gradients/images have no single-color value.
+    // A11y automation-test attribute (OHOS Inspector `$attrs`): a solid box
+    // decoration reports its color like the framework always did. Anything
+    // else is an Inspector box only: writing a shape decoration's color here
+    // would make its container merge the semantics of what it holds, which it
+    // never did.
     final Decoration currentDecoration = _decoration;
-    if (ohosSemanticsEnabled &&
-        currentDecoration is BoxDecoration &&
-        currentDecoration.color != null) {
-      config.backgroundColor = currentDecoration.color!.value;
+    if (currentDecoration is BoxDecoration && currentDecoration.color != null) {
+      if (ohosSemanticsEnabled) {
+        ohosDescribeBackgroundColor(config, this, currentDecoration.color!);
+      }
+    } else if (currentDecoration is BoxDecoration || currentDecoration is ShapeDecoration) {
+      ohosDescribeInspectorBox(this, ohosDecorationColor(currentDecoration));
+    } else {
+      ohosClearInspectorBox(this);
     }
   }
 

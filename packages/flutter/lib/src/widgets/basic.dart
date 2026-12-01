@@ -20,6 +20,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../rendering/auto_fit_scale.dart' show RenderAutoFitScale;
+import '../rendering/ohos_inspector.dart';
 import 'binding.dart';
 import 'debug.dart';
 import 'framework.dart';
@@ -8633,9 +8634,10 @@ class _RenderColoredBox extends RenderProxyBoxWithHitTestBehavior {
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
     // A11y automation-test attribute (OHOS Inspector `$attrs`): the solid
-    // fill color of this box.
+    // fill color of this box, which enters the semantics tree like it always
+    // did. The Inspector box rules are shared with RenderDecoratedBox.
     if (ohosSemanticsEnabled) {
-      config.backgroundColor = color.value;
+      ohosDescribeBackgroundColor(config, this, color);
     }
   }
 
