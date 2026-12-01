@@ -17,7 +17,7 @@ import DartExecutor, { DartEntrypoint } from '../../../../../main/ets/embedding/
 import { Options } from '../../../../../main/ets/embedding/engine/FlutterEngineGroup';
 import ActivityControlSurface from '../../../../../main/ets/embedding/engine/plugins/ability/AbilityControlSurface';
 import PlatformViewsController from '../../../../../main/ets/plugin/platform/PlatformViewsController';
-import FlutterEngine from '../../../../../main/ets/embedding/engine/FlutterEngine';
+import FlutterEngine, { EngineLifecycleListener, HostVisibilityProvider } from '../../../../../main/ets/embedding/engine/FlutterEngine';
 import common from '@ohos.app.ability.common';
 import LocalizationPlugin from '../../../../../main/ets/plugin/localization/LocalizationPlugin';
 import AccessibilityChannel from '../../../../../main/ets/embedding/engine/systemchannels/AccessibilityChannel';
@@ -34,6 +34,121 @@ import PlatformChannel from '../../../../../main/ets/embedding/engine/systemchan
 import TextInputChannel from '../../../../../main/ets/embedding/engine/systemchannels/TextInputChannel';
 import NavigationChannel from '../../../../../main/ets/embedding/engine/systemchannels/NavigationChannel';
 import LifecycleChannel from '../../../../../main/ets/embedding/engine/systemchannels/LifecycleChannel';
+import Any from '../../../../../main/ets/plugin/common/Any';
+
+class EngineNapiFake {
+  isRunningDart: boolean = false;
+  attached: boolean = false;
+  attachSucceeds: boolean = false;
+  textureTouchArbiter: (() => boolean) | null = null;
+  pipValues: Array<boolean> = new Array<boolean>();
+  removeLifecycleCount: number = 0;
+  detachAsyncCount: number = 0;
+
+  setPlatformMessageHandler(_handler: Any): void {}
+
+  setHybridCompositionHandler(_handler: Any): void {}
+
+  setTextureTouchArbiter(arbiter: () => boolean): void {
+    this.textureTouchArbiter = arbiter;
+  }
+
+  setPipVisible(visible: boolean): void {
+    this.pipValues.push(visible);
+  }
+
+  isAttached(): boolean {
+    return this.attached;
+  }
+
+  attachToNative(): void {
+    if (this.attachSucceeds) {
+      this.attached = true;
+    }
+  }
+
+  removeEngineLifecycleListener(_listener: EngineLifecycleListener): void {
+    this.removeLifecycleCount += 1;
+  }
+
+  detachFromNativeAndReleaseResourcesAsync(): Promise<void> {
+    this.detachAsyncCount += 1;
+    this.attached = false;
+    return Promise.resolve();
+  }
+}
+
+class RecordingLifecycleChannel {
+  resumeCount: number = 0;
+  pauseCount: number = 0;
+
+  appIsResumed(): void {
+    this.resumeCount += 1;
+  }
+
+  appIsPaused(): void {
+    this.pauseCount += 1;
+  }
+}
+
+class MutableHostFake implements HostVisibilityProvider {
+  visible: boolean = false;
+
+  isHostVisible(): boolean {
+    return this.visible;
+  }
+}
+
+class RecordingEngineLifecycleListener implements EngineLifecycleListener {
+  restartCount: number = 0;
+  destroyCount: number = 0;
+
+  onPreEngineRestart(): void {
+    this.restartCount += 1;
+  }
+
+  onEngineWillDestroy(): void {
+    this.destroyCount += 1;
+  }
+}
+
+class EngineControllerFake {
+  detachCount: number = 0;
+  restartCount: number = 0;
+
+  onDetachedFromNapi(): void {
+    this.detachCount += 1;
+  }
+
+  onPreEngineRestart(): void {
+    this.restartCount += 1;
+  }
+}
+
+class EngineRegistryFake {
+  detachCount: number = 0;
+  destroyCount: number = 0;
+
+  detachFromAbility(): void {
+    this.detachCount += 1;
+  }
+
+  destroy(): void {
+    this.destroyCount += 1;
+  }
+}
+
+class EngineDartExecutorFake {
+  detachCount: number = 0;
+
+  onDetachedFromNAPI(): void {
+    this.detachCount += 1;
+  }
+}
+
+function makeEngineWithFakeNapi(napi: EngineNapiFake): FlutterEngine {
+  return new FlutterEngine(getContext(), null, napi as Any as FlutterNapi, new PlatformViewsController());
+}
 
 export default function FlutterEngineTest() {
   const platformViewsController = new PlatformViewsController();
@@ -312,4 +427,123 @@ export default function FlutterEngineTest() {
       }
     });
   })
+
+  describe('FlutterEngine.covSupplement', () => {
+    it('constructor installs the texture arbiter and channel accessors return state', 0, () => {
+      const napi = new EngineNapiFake();
+      const engine = makeEngineWithFakeNapi(napi);
+      const arbiter = napi.textureTouchArbiter;
+      expect(arbiter !== null).assertEqual(true);
+      if (arbiter !== null) {
+        expect(arbiter()).assertEqual(false);
+      }
+
+      const displayMetrics = new EngineControllerFake();
+      const nativeVsync = new EngineControllerFake();
+      (engine as Any).displayMetricsChannel = displayMetrics;
+      (engine as Any).nativeVsyncChannel = nativeVsync;
+      expect(engine.getDisplayMetricsChannel() === (displayMetrics as Any)).assertEqual(true);
+      expect(engine.getNativeVsyncChannel() === (nativeVsync as Any)).assertEqual(true);
+      engine.onEngineWillDestroy();
+    });
+
+    it('attach and spawn reject an engine without a native attachment', 0,
+      async (done: Function) => {
+        const napi = new EngineNapiFake();
+        const engine = makeEngineWithFakeNapi(napi);
+        const entrypoint = new DartEntrypoint('/bundle', '', 'main');
+        let attachMessage = '';
+        let spawnMessage = '';
+        let asyncSpawnMessage = '';
+        try {
+          (engine as Any).attachToNapi();
+        } catch (e) {
+          attachMessage = (e as Error).message;
+        }
+        try {
+          engine.spawn(getContext(), entrypoint, '/', new Array<string>(), new PlatformViewsController(), false);
+        } catch (e) {
+          spawnMessage = (e as Error).message;
+        }
+        try {
+          await engine.spawnAsync(getContext(), entrypoint, '/', new Array<string>(), new PlatformViewsController(), false);
+        } catch (e) {
+          asyncSpawnMessage = (e as Error).message;
+        }
+        expect(attachMessage.includes('failed to attach')).assertEqual(true);
+        expect(spawnMessage.includes('fully constructed')).assertEqual(true);
+        expect(asyncSpawnMessage.includes('fully constructed')).assertEqual(true);
+        expect(napi.detachAsyncCount).assertEqual(0);
+        done();
+      });
+
+    it('derived host visibility resumes once pauses once and clamps at zero', 0, () => {
+      const engine = makeEngineWithFakeNapi(new EngineNapiFake());
+      const lifecycle = new RecordingLifecycleChannel();
+      (engine as Any).lifecycleChannel = lifecycle;
+      const host = new MutableHostFake();
+
+      engine.attachHost(host);
+      // No registered host is visible: the derived state stays paused.
+      engine.updateHostVisibility();
+      expect(lifecycle.resumeCount).assertEqual(0);
+
+      host.visible = true;
+      engine.updateHostVisibility();
+      expect(lifecycle.resumeCount).assertEqual(1);
+      // Repeated notifications converge: no duplicate resume.
+      engine.updateHostVisibility();
+      engine.hostDidBecomeVisible();
+      expect(lifecycle.resumeCount).assertEqual(1);
+
+      host.visible = false;
+      engine.updateHostVisibility();
+      expect(lifecycle.pauseCount).assertEqual(1);
+      // Detaching the last host keeps the derived state paused.
+      engine.detachHost(host);
+      engine.updateHostVisibility();
+      expect(lifecycle.pauseCount).assertEqual(1);
+
+      // Legacy notifications only reconcile; with no registered hosts they
+      // must not resurrect visibility.
+      engine.hostDidBecomeHidden();
+      expect(lifecycle.pauseCount).assertEqual(1);
+    });
+
+    it('lifecycle listener removal and async destroy forward every teardown', 0,
+      async (done: Function) => {
+        const napi = new EngineNapiFake();
+        const engine = makeEngineWithFakeNapi(napi);
+        const hybrid = new EngineControllerFake();
+        const controller = new EngineControllerFake();
+        const registry = new EngineRegistryFake();
+        const executor = new EngineDartExecutorFake();
+        const listener = new RecordingEngineLifecycleListener();
+        (engine as Any).platformViewsControllerHybrid = hybrid;
+        (engine as Any).platformViewsController = controller;
+        (engine as Any).pluginRegistry = registry;
+        engine.dartExecutor = executor as Any as DartExecutor;
+
+        engine.addEngineLifecycleListener(listener);
+        engine.onPreEngineRestart();
+        engine.removeEngineLifecycleListener(listener);
+        engine.onPreEngineRestart();
+        expect(hybrid.restartCount).assertEqual(2);
+        expect(listener.restartCount).assertEqual(1);
+
+        engine.addEngineLifecycleListener(listener);
+        await engine.destroyAsync();
+        expect(listener.destroyCount).assertEqual(1);
+        expect(napi.pipValues.length).assertEqual(1);
+        expect(napi.pipValues[0]).assertEqual(false);
+        expect(napi.removeLifecycleCount).assertEqual(1);
+        expect(napi.detachAsyncCount).assertEqual(1);
+        expect(registry.detachCount).assertEqual(1);
+        expect(registry.destroyCount).assertEqual(1);
+        expect(controller.detachCount).assertEqual(1);
+        expect(hybrid.detachCount).assertEqual(1);
+        expect(executor.detachCount).assertEqual(1);
+        done();
+      });
+  });
 }

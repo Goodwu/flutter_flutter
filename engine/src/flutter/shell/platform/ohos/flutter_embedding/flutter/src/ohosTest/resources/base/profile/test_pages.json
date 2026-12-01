@@ -1,6 +1,7 @@
 {
   "src": [
     "testability/pages/Index",
-    "testability/pages/FlutterRenderPage"
+    "testability/pages/FlutterRenderPage",
+    "testability/pages/DynamicViewRenderPage"
   ]
 }

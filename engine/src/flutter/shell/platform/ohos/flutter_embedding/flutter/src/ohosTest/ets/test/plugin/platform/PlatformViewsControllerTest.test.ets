@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 import { describe, expect, it } from '@ohos/hypium';
+import { NodeRenderType } from '@kit.ArkUI';
 import common from '@ohos.app.ability.common';
 import Any from '../../../../../main/ets/plugin/common/Any';
 import {
@@ -59,6 +60,8 @@ class FakePlatformView extends PlatformView {
   disposed: boolean = false;
   attachedCount: number = 0;
   detachedCount: number = 0;
+  disposeCalls: number = 0;
+  throwOnDispose: boolean = false;
   viewResult: WrappedBuilder<[Params]> | null = (new Object()) as WrappedBuilder<[Params]>;
 
   getView(): WrappedBuilder<[Params]> {
@@ -74,12 +77,19 @@ class FakePlatformView extends PlatformView {
   }
 
   dispose(): void {
+    this.disposeCalls++;
     this.disposed = true;
+    if (this.throwOnDispose) {
+      throw new Error('fake platform view dispose failure');
+    }
   }
 }
 
 class FakePlatformViewFactory extends PlatformViewFactory {
   created: number = 0;
+  views: Array<FakePlatformView> = new Array<FakePlatformView>();
+  lastArgs: Any = null;
+  nullView: boolean = false;
 
   constructor() {
     super(StringCodec.INSTANCE);
@@ -87,7 +97,13 @@ class FakePlatformViewFactory extends PlatformViewFactory {
 
   create(_context: common.Context, _viewId: number, _args: Any): PlatformView {
     this.created++;
-    return new FakePlatformView();
+    this.lastArgs = _args;
+    const view: FakePlatformView = new FakePlatformView();
+    if (this.nullView) {
+      view.viewResult = null;
+    }
+    this.views.push(view);
+    return view;
   }
 }
 
@@ -113,6 +129,9 @@ class FakeHandoffPlatformViewFactory extends PlatformViewFactory {
 class FakeFlutterViewHost {
   private dVModel: DVModel =
     new DVModel('Stack', new DVModelParameters(), new DVModelEvents(), new DVModelChildren(), null);
+  surfaceId: string = '';
+  wrappedBuilder: WrappedBuilder<[Params]> | null = null;
+  platformView: PlatformView | null = null;
 
   getDVModel(): DVModel {
     return this.dVModel;
@@ -122,13 +141,16 @@ class FakeFlutterViewHost {
     return 'legacy-ut-host';
   }
 
-  setSurfaceId(_surfaceId: string): void {
+  setSurfaceId(surfaceId: string): void {
+    this.surfaceId = surfaceId;
   }
 
-  setWrappedBuilder(_builder: WrappedBuilder<[Params]>): void {
+  setWrappedBuilder(builder: WrappedBuilder<[Params]>): void {
+    this.wrappedBuilder = builder;
   }
 
-  setPlatformView(_view: PlatformView): void {
+  setPlatformView(view: PlatformView): void {
+    this.platformView = view;
   }
 }
 
@@ -162,6 +184,8 @@ class FakeBufferResized extends PlatformViewBufferResized {
 }
 
 class FakeTextureRegistry implements TextureRegistry {
+  unregisteredTextureIds: Array<number> = new Array<number>();
+
   createSurfaceTexture(): SurfaceTextureEntry {
     return new FakeSurfaceTextureEntry();
   }
@@ -206,11 +230,117 @@ class FakeTextureRegistry implements TextureRegistry {
     return 0;
   }
 
-  unregisterTexture(_textureId: number): void {
+  unregisterTexture(textureId: number): void {
+    this.unregisteredTextureIds.push(textureId);
   }
 
   onTrimMemory(_level: number): void {
   }
+}
+
+interface QueuedMouseEventData {
+  x: number;
+  y: number;
+  windowX: number;
+  windowY: number;
+}
+
+class FakeEmbeddingNodeController {
+  touchEvents: Array<CustomTouchEvent> = new Array<CustomTouchEvent>();
+  touchIsPx: Array<boolean | undefined> = new Array<boolean | undefined>();
+  mouseEvents: Array<Any> = new Array<Any>();
+  throwOnPostEvent: boolean = false;
+  postEventResult: boolean = true;
+  renderOptionCount: number = 0;
+  rebuildCount: number = 0;
+  disposeFrameNodeCount: number = 0;
+  lastPlatformView: PlatformView | null = null;
+  lastSurfaceId: string = '';
+  lastRenderType: NodeRenderType = NodeRenderType.RENDER_TYPE_DISPLAY;
+  lastDirection: Direction = Direction.Auto;
+
+  postEvent(event: CustomTouchEvent, isPx?: boolean): boolean {
+    this.touchEvents.push(event);
+    this.touchIsPx.push(isPx);
+    if (this.throwOnPostEvent) {
+      throw new Error('fake postEvent failure');
+    }
+    return this.postEventResult;
+  }
+
+  postMouseEvent(event: Any): void {
+    this.mouseEvents.push(event);
+  }
+
+  setRenderOption(platformView: PlatformView, surfaceId: string,
+    renderType: NodeRenderType, direction: Direction): void {
+    this.renderOptionCount++;
+    this.lastPlatformView = platformView;
+    this.lastSurfaceId = surfaceId;
+    this.lastRenderType = renderType;
+    this.lastDirection = direction;
+  }
+
+  rebuild(): void {
+    this.rebuildCount++;
+  }
+
+  disposeFrameNode(): void {
+    this.disposeFrameNodeCount++;
+  }
+}
+
+class FakePlatformViewsChannel {
+  focusedViewIds: Array<number> = new Array<number>();
+
+  invokeViewFocused(viewId: number): void {
+    this.focusedViewIds.push(viewId);
+  }
+
+  setPlatformViewsHandler(_handler: Object | null): void {
+  }
+}
+
+class FakeTextInputPlugin {
+  frameworkActive: boolean = false;
+  clearedViewIds: Array<number> = new Array<number>();
+  teardownViewIds: Array<number> = new Array<number>();
+
+  isFrameworkTextInputActive(): boolean {
+    return this.frameworkActive;
+  }
+
+  clearPlatformViewClient(viewId: number): void {
+    this.clearedViewIds.push(viewId);
+  }
+
+  clearPlatformViewClientForTeardown(viewId: number): void {
+    this.teardownViewIds.push(viewId);
+  }
+}
+
+function makeCustomTouch(type: TouchType, id: number, base: number): CustomTouchObject {
+  return new CustomTouchObject(type, id, base + 1, base + 2, base + 3, base + 4,
+    base + 5, base + 6, base + 7, base + 8);
+}
+
+function makeCustomEvent(type: TouchType, touches: Array<CustomTouchObject>,
+  changedTouches: Array<CustomTouchObject>): CustomTouchEvent {
+  return new CustomTouchEvent(type, touches, changedTouches, 123456,
+    SourceType.TouchScreen, 0.75, 0.25, -0.5, SourceTool.Finger);
+}
+
+function makePlatformViewTouch(viewId: number, action: number): PlatformViewTouch {
+  return new PlatformViewTouch(viewId, 1, 2, action, 1, [1], [0, 0, 1, 1, 0, 0, 0, 0, 0],
+    0, 0, 1.0, 1.0, 0, 0, 0, 0, 1);
+}
+
+function makeQueuedMouseEvent(x: number, y: number): QueuedMouseEventData {
+  return { x: x, y: y, windowX: x + 100, windowY: y + 100 };
+}
+
+function wrapperParams(controller: ESObject, viewId: number): Record<string, Any> {
+  return controller.viewWrappers.get(viewId).getDvModel().getLayoutParams() as Record<string, Any>;
 }
 
 function emptyParams(): ByteBuffer {
@@ -1104,6 +1234,521 @@ export default function PlatformViewsControllerTest() {
         controller.viewWrappers.get(84).getDvModel().getLayoutParams() as Record<string, Any>;
       expect(params['width']).assertEqual(120);
       expect(params['height']).assertEqual(60);
+      controller.detachFromView();
+      controller.detach();
+    });
+  });
+
+  describe('PlatformViewsController.cancelActiveTouchRecorder', () => {
+    it('active map emits single and combined cancel events', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const params: Record<string, Any> = new DVModelParameters() as Record<string, Any>;
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      const first: CustomTouchObject = makeCustomTouch(TouchType.Move, 41, 10);
+      const second: CustomTouchObject = makeCustomTouch(TouchType.Move, 99, 40);
+      const lastEvent: CustomTouchEvent = makeCustomEvent(TouchType.Move, [first, second], [first]);
+      controller.rememberPostedTouchEvent(params, lastEvent, false);
+      params['nodeController'] = node;
+      params['touchEvent'] = new Array<CustomTouchEvent>(lastEvent);
+      params['mouseEvent'] = new Array<Any>(makeQueuedMouseEvent(1, 2) as Any);
+
+      controller.cancelActiveTouchIfNeeded(7301, params, 'unit-dispose');
+
+      expect(node.touchEvents.length).assertEqual(3);
+      expect(node.touchEvents[0].changedTouches.length).assertEqual(1);
+      expect(node.touchEvents[0].changedTouches[0].id).assertEqual(41);
+      expect(node.touchEvents[1].changedTouches.length).assertEqual(1);
+      expect(node.touchEvents[1].changedTouches[0].id).assertEqual(99);
+      expect(node.touchEvents[2].changedTouches.length).assertEqual(2);
+      expect(node.touchEvents[2].changedTouches[0].id).assertEqual(41);
+      expect(node.touchEvents[2].changedTouches[1].id).assertEqual(99);
+      expect(node.touchEvents[2].changedTouches[0].type).assertEqual(TouchType.Cancel);
+      expect(node.touchEvents[2].changedTouches[1].type).assertEqual(TouchType.Cancel);
+      expect(node.touchEvents[2].type).assertEqual(TouchType.Cancel);
+      expect(node.touchEvents[2].source).assertEqual(SourceType.TouchScreen);
+      expect(node.touchEvents[2].pressure).assertEqual(0.75);
+      expect(node.touchEvents[2].tiltX).assertEqual(0.25);
+      expect(node.touchEvents[2].tiltY).assertEqual(-0.5);
+      expect(node.touchEvents[2].sourceTool).assertEqual(SourceTool.Finger);
+      expect(node.touchIsPx[0]).assertEqual(false);
+      expect(node.touchIsPx[1]).assertEqual(false);
+      expect(node.touchIsPx[2]).assertEqual(false);
+      expect(params['platformViewCancelDraining']).assertEqual(true);
+      expect(params['platformViewActiveTouches']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEvent']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEventIsPx']).assertEqual(undefined);
+      expect(params['touchEvent']).assertEqual(undefined);
+      expect(params['mouseEvent']).assertEqual(undefined);
+      expect(params['down']).assertEqual(false);
+    });
+
+    it('posting exception is contained and state is cleared', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const params: Record<string, Any> = new DVModelParameters() as Record<string, Any>;
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      node.throwOnPostEvent = true;
+      const touch: CustomTouchObject = makeCustomTouch(TouchType.Move, 7, 80);
+      const event: CustomTouchEvent = makeCustomEvent(TouchType.Move, [touch], [touch]);
+      controller.rememberPostedTouchEvent(params, event, true);
+      params['nodeController'] = node;
+      let threw: boolean = false;
+
+      try {
+        controller.cancelActiveTouchIfNeeded(7302, params, 'unit-exception');
+      } catch (e) {
+        threw = true;
+      }
+
+      expect(threw).assertEqual(false);
+      expect(node.touchEvents.length).assertEqual(1);
+      expect(node.touchEvents[0].changedTouches[0].id).assertEqual(7);
+      expect(params['platformViewCancelDraining']).assertEqual(true);
+      expect(params['platformViewActiveTouches']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEvent']).assertEqual(undefined);
+    });
+
+    it('last event changed touches fallback is recorded', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const params: Record<string, Any> = new DVModelParameters() as Record<string, Any>;
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      const touch: CustomTouchObject = makeCustomTouch(TouchType.Move, 23, 120);
+      const lastEvent: CustomTouchEvent = makeCustomEvent(TouchType.Move,
+        new Array<CustomTouchObject>(), [touch]);
+      params['nodeController'] = node;
+      params['platformViewLastTouchEvent'] = lastEvent;
+      params['platformViewLastTouchEventIsPx'] = false;
+
+      controller.cancelActiveTouchIfNeeded(7303, params, 'unit-last-event');
+
+      expect(node.touchEvents.length).assertEqual(1);
+      expect(node.touchEvents[0].changedTouches.length).assertEqual(1);
+      expect(node.touchEvents[0].changedTouches[0].id).assertEqual(23);
+      expect(node.touchEvents[0].changedTouches[0].type).assertEqual(TouchType.Cancel);
+      expect(node.touchEvents[0].changedTouches[0].x).assertEqual(127);
+      expect(node.touchEvents[0].changedTouches[0].y).assertEqual(128);
+      expect(node.touchIsPx[0]).assertEqual(false);
+      expect(params['platformViewCancelDraining']).assertEqual(true);
+      expect(params['platformViewLastTouchEvent']).assertEqual(undefined);
+    });
+
+    it('missing node clears queued touch and mouse state', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const params: Record<string, Any> = new DVModelParameters() as Record<string, Any>;
+      const touch: CustomTouchObject = makeCustomTouch(TouchType.Down, 5, 160);
+      const event: CustomTouchEvent = makeCustomEvent(TouchType.Down, [touch], [touch]);
+      controller.rememberPostedTouchEvent(params, event, true);
+      params['touchEvent'] = new Array<CustomTouchEvent>(event);
+      params['mouseEvent'] = new Array<Any>(makeQueuedMouseEvent(3, 4) as Any);
+      params['down'] = true;
+      params['mouseDownSynthesized'] = true;
+
+      controller.cancelActiveTouchIfNeeded(7304, params, 'unit-no-node');
+
+      expect(params['down']).assertEqual(false);
+      expect(params['mouseDownSynthesized']).assertEqual(false);
+      expect(params['touchEvent']).assertEqual(undefined);
+      expect(params['mouseEvent']).assertEqual(undefined);
+      expect(params['platformViewActiveTouches']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEvent']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEventIsPx']).assertEqual(undefined);
+      expect(params['platformViewCancelDraining']).assertEqual(undefined);
+    });
+
+    it('no active touch does not post cancel', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const params: Record<string, Any> = new DVModelParameters() as Record<string, Any>;
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      params['nodeController'] = node;
+
+      controller.cancelActiveTouchIfNeeded(7305, params, 'unit-no-touch');
+
+      expect(node.touchEvents.length).assertEqual(0);
+      expect(params['platformViewCancelDraining']).assertEqual(undefined);
+      expect(params['platformViewActiveTouches']).assertEqual(undefined);
+      expect(params['platformViewLastTouchEvent']).assertEqual(undefined);
+    });
+  });
+
+  describe('PlatformViewsController.disposeAndCreationGuards', () => {
+    it('dispose cleans registered state and contains plugin exception', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      const host: FakeFlutterViewHost = attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7401));
+      const view: FakePlatformView = factory.views[0];
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      const input: FakeTextInputPlugin = new FakeTextInputPlugin();
+      const textures: FakeTextureRegistry = controller.textureRegistry as FakeTextureRegistry;
+      controller.viewIdWithNodeController.set(7401, node);
+      wrapperParams(controller, 7401)['nodeController'] = node;
+      controller.attachTextInputPlugin(input as Any);
+      controller.focusViewId = 7401;
+      view.viewResult = null;
+      view.throwOnDispose = true;
+      let threw: boolean = false;
+
+      try {
+        controller.dispose(7401);
+      } catch (e) {
+        threw = true;
+      }
+
+      expect(threw).assertEqual(false);
+      expect(view.disposed).assertEqual(true);
+      expect(view.disposeCalls).assertEqual(1);
+      expect(view.detachedCount).assertEqual(1);
+      expect(node.disposeFrameNodeCount).assertEqual(1);
+      expect(input.clearedViewIds.length).assertEqual(0);
+      expect(input.teardownViewIds.length).assertEqual(1);
+      expect(input.teardownViewIds[0]).assertEqual(7401);
+      expect(controller.focusViewId).assertEqual(-1);
+      expect(controller.platformViews.get(7401)).assertEqual(undefined);
+      expect(controller.platformViewParentInfo.get(7401)).assertEqual(undefined);
+      // The legacy dispose path retains viewIdWithTextureId after unregistering the texture.
+      // Verify resource release through the registry below instead of treating that lookup as a live resource.
+      expect(controller.viewIdWithNodeController.get(7401)).assertEqual(undefined);
+      expect(controller.viewWrappers.get(7401)).assertEqual(undefined);
+      expect(textures.unregisteredTextureIds.length).assertEqual(1);
+      expect(textures.unregisteredTextureIds[0]).assertEqual(100);
+      expect(host.getDVModel().children.length).assertEqual(0);
+      expect(controller.hasTextureViews()).assertEqual(false);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('create with null params passes null args to factory', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      const request: PlatformViewCreationRequest = makeRequest(7402);
+      request.params = null as Any;
+
+      const textureId: number = controller.createForTextureLayer(request);
+
+      expect(textureId).assertEqual(100);
+      expect(factory.created).assertEqual(1);
+      expect(factory.lastArgs).assertEqual(null);
+      expect(controller.platformViews.get(7402)).assertEqual(factory.views[0]);
+      controller.dispose(7402);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('create with null context rejects before factory create', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      const registry: PlatformViewRegistryImpl = controller.getRegistry() as PlatformViewRegistryImpl;
+      registry.registerViewFactory(VIEW_TYPE, factory);
+      const request: PlatformViewCreationRequest = makeRequest(7403);
+      request.params = null as Any;
+      let threw: boolean = false;
+
+      try {
+        controller.createPlatformView(request);
+      } catch (e) {
+        threw = true;
+      }
+
+      expect(threw).assertEqual(true);
+      expect(factory.created).assertEqual(0);
+      expect(controller.platformViews.size).assertEqual(0);
+    });
+
+    it('create with null embedded view rejects and stays unregistered', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      factory.nullView = true;
+      attachController(controller as Any as PlatformViewsController, factory);
+      let threw: boolean = false;
+
+      try {
+        controller.createForPlatformViewLayer(makeRequest(7404));
+      } catch (e) {
+        threw = true;
+      }
+
+      expect(threw).assertEqual(true);
+      expect(factory.created).assertEqual(1);
+      expect(controller.platformViews.size).assertEqual(0);
+      expect(controller.hasTextureViews()).assertEqual(false);
+      controller.detachFromView();
+      controller.detach();
+    });
+  });
+
+  describe('PlatformViewsController.publicTransformGuards', () => {
+    it('public transform clears affine for undefined and short input', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7501));
+      controller.offset(7501, 7, 8);
+      const params: Record<string, Any> = wrapperParams(controller, 7501);
+
+      params['affineTransform'] = [2, 0, -8, 0, 2, -7];
+      controller.transform(7501, undefined);
+      expect(params['left']).assertEqual(8);
+      expect(params['top']).assertEqual(7);
+      expect(params['affineTransform']).assertEqual(undefined);
+
+      params['affineTransform'] = [2, 0, -8, 0, 2, -7];
+      controller.transform(7501, [1, 0, 0]);
+      expect(params['left']).assertEqual(8);
+      expect(params['top']).assertEqual(7);
+      expect(params['affineTransform']).assertEqual(undefined);
+      controller.dispose(7501);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('public transform rejects nonfinite coefficients without moving view', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7502));
+      controller.offset(7502, 10, 20);
+      const params: Record<string, Any> = wrapperParams(controller, 7502);
+
+      controller.transform(7502, [1, 0, 0, 1, Number.POSITIVE_INFINITY, 30]);
+      expect(params['left']).assertEqual(20);
+      expect(params['top']).assertEqual(10);
+      expect(params['affineTransform']).assertEqual(undefined);
+
+      controller.transform(7502, [1, 0, 0, Number.NaN, 30, 40]);
+      expect(params['left']).assertEqual(20);
+      expect(params['top']).assertEqual(10);
+      expect(params['affineTransform']).assertEqual(undefined);
+      controller.dispose(7502);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('public transform preserves NaN invisibility marker', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7503));
+      controller.offset(7503, Number.NaN, Number.NaN);
+      const params: Record<string, Any> = wrapperParams(controller, 7503);
+
+      controller.transform(7503, [1, 0, 0, 1, 30, 40]);
+
+      expect(Number.isNaN(params['left'])).assertEqual(true);
+      expect(Number.isNaN(params['top'])).assertEqual(true);
+      expect(params['affineTransform']).assertEqual(undefined);
+      controller.dispose(7503);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('transform unknown view and null layout params are safe', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7504));
+      const model: DVModel = controller.viewWrappers.get(7504).getDvModel() as DVModel;
+      let threw: boolean = false;
+
+      try {
+        controller.transform(999904, [1, 0, 0, 1, 30, 40]);
+        model.params = null as Any;
+        controller.transform(7504, [1, 0, 0, 1, 30, 40]);
+        controller.offset(7504, 30, 40);
+      } catch (e) {
+        threw = true;
+      }
+
+      expect(threw).assertEqual(false);
+      expect(model.params).assertEqual(null);
+      controller.detachFromView();
+      controller.detach();
+    });
+  });
+
+  describe('PlatformViewsController.queuedInputAndCallbacks', () => {
+    it('ACTION DOWN flushes queued touch and mouse in order', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakeHandoffPlatformViewFactory = new FakeHandoffPlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7601));
+      const params: Record<string, Any> = wrapperParams(controller, 7601);
+      const node: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      const channel: FakePlatformViewsChannel = new FakePlatformViewsChannel();
+      const input: FakeTextInputPlugin = new FakeTextInputPlugin();
+      input.frameworkActive = true;
+      params['nodeController'] = node;
+      controller.platformViewsChannel = channel;
+      controller.attachTextInputPlugin(input as Any);
+      const downTouch: CustomTouchObject = makeCustomTouch(TouchType.Down, 1, 200);
+      const moveFirst: CustomTouchObject = makeCustomTouch(TouchType.Move, 1, 220);
+      const moveSecond: CustomTouchObject = makeCustomTouch(TouchType.Move, 2, 240);
+      const downEvent: CustomTouchEvent = makeCustomEvent(TouchType.Down, [downTouch], [downTouch]);
+      const moveEvent: CustomTouchEvent = makeCustomEvent(TouchType.Move,
+        [moveFirst, moveSecond], [moveSecond]);
+      const firstMouse: QueuedMouseEventData = makeQueuedMouseEvent(15, 25);
+      const secondMouse: QueuedMouseEventData = makeQueuedMouseEvent(35, 45);
+      params['touchEvent'] = new Array<CustomTouchEvent>(downEvent, moveEvent);
+      params['mouseEvent'] = new Array<Any>(firstMouse as Any, secondMouse as Any);
+
+      controller.onTouch(makePlatformViewTouch(7601, 0));
+
+      expect(node.touchEvents.length).assertEqual(2);
+      expect(node.touchEvents[0]).assertEqual(downEvent);
+      expect(node.touchEvents[1]).assertEqual(moveEvent);
+      expect(node.touchIsPx[0]).assertEqual(undefined);
+      expect(node.touchIsPx[1]).assertEqual(undefined);
+      expect(node.mouseEvents.length).assertEqual(2);
+      expect(node.mouseEvents[0]).assertEqual(firstMouse as Any);
+      expect(node.mouseEvents[1]).assertEqual(secondMouse as Any);
+      expect(params['touchEvent']).assertEqual(undefined);
+      expect(params['mouseEvent']).assertEqual(undefined);
+      expect(params['down']).assertEqual(true);
+      expect(params['platformViewCancelDraining']).assertEqual(false);
+      expect(params['platformViewLastTouchEvent']).assertEqual(moveEvent);
+      expect(params['platformViewLastTouchEventIsPx']).assertEqual(true);
+      const active: Map<number, CustomTouchObject> =
+        params['platformViewActiveTouches'] as Map<number, CustomTouchObject>;
+      expect(active.size).assertEqual(2);
+      expect(channel.focusedViewIds.length).assertEqual(1);
+      expect(channel.focusedViewIds[0]).assertEqual(7601);
+      controller.onPreEngineRestart();
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('attached handoff and blur callbacks use their own view ids', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakeHandoffPlatformViewFactory = new FakeHandoffPlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7602));
+      controller.createForTextureLayer(makeRequest(8602));
+      const firstParams: Record<string, Any> = wrapperParams(controller, 7602);
+      const secondParams: Record<string, Any> = wrapperParams(controller, 8602);
+      const channel: FakePlatformViewsChannel = new FakePlatformViewsChannel();
+      const input: FakeTextInputPlugin = new FakeTextInputPlugin();
+      controller.platformViewsChannel = channel;
+      controller.attachTextInputPlugin(input as Any);
+      firstParams['shouldHandoffFrameworkFocusOnTouch'] = true;
+      const firstHandoff: (canInvokeViewFocused: boolean) => void =
+        firstParams['textInputHandoffOnTouch'] as (canInvokeViewFocused: boolean) => void;
+      const secondHandoff: (canInvokeViewFocused: boolean) => void =
+        secondParams['textInputHandoffOnTouch'] as (canInvokeViewFocused: boolean) => void;
+
+      firstHandoff(false);
+      secondHandoff(true);
+      expect(channel.focusedViewIds.length).assertEqual(0);
+      firstHandoff(true);
+      expect(channel.focusedViewIds.length).assertEqual(1);
+      expect(channel.focusedViewIds[0]).assertEqual(7602);
+
+      const secondEvents: Record<string, Any> =
+        controller.viewWrappers.get(8602).getDvModel().events as Record<string, Any>;
+      const secondBlur: () => void = secondEvents['onBlur'] as () => void;
+      secondBlur();
+      expect(input.clearedViewIds.length).assertEqual(1);
+      expect(input.clearedViewIds[0]).assertEqual(8602);
+      expect(input.teardownViewIds.length).assertEqual(0);
+      controller.onPreEngineRestart();
+      controller.detachFromView();
+      controller.detach();
+    });
+  });
+
+  describe('PlatformViewsController.directionRenderAndSparseMaps', () => {
+    it('setDirection rebuilds only matching sparse node', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(7701));
+      controller.createForTextureLayer(makeRequest(9701));
+      const firstNode: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      const secondNode: FakeEmbeddingNodeController = new FakeEmbeddingNodeController();
+      controller.viewIdWithNodeController.set(7701, firstNode);
+      controller.viewIdWithNodeController.set(9701, secondNode);
+
+      controller.setDirection(7701, Direction.Rtl);
+      controller.setDirection(999701, Direction.Ltr);
+
+      expect(firstNode.renderOptionCount).assertEqual(1);
+      expect(firstNode.rebuildCount).assertEqual(1);
+      expect(firstNode.lastPlatformView).assertEqual(factory.views[0]);
+      expect(firstNode.lastSurfaceId).assertEqual('202');
+      expect(firstNode.lastRenderType).assertEqual(NodeRenderType.RENDER_TYPE_TEXTURE);
+      expect(firstNode.lastDirection).assertEqual(Direction.Rtl);
+      expect(secondNode.renderOptionCount).assertEqual(0);
+      expect(secondNode.rebuildCount).assertEqual(0);
+      expect(controller.platformViewParentInfo.get(7701).direction).assertEqual(Direction.Rtl);
+      expect(controller.platformViewParentInfo.get(9701).direction).assertEqual(Direction.Ltr);
+      controller.onPreEngineRestart();
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('render creates then updates wrapper without reattaching', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      const host: FakeFlutterViewHost = attachController(controller as Any as PlatformViewsController, factory);
+      const firstView: FakePlatformView = new FakePlatformView();
+      const secondView: FakePlatformView = new FakePlatformView();
+
+      controller.render(777, firstView, 320, 180, 7, 9);
+
+      const params: Record<string, Any> = wrapperParams(controller, 777);
+      const nodeBefore: Any = controller.viewIdWithNodeController.get(777);
+      expect(host.surfaceId).assertEqual('777');
+      expect(host.wrappedBuilder).assertEqual(firstView.getView());
+      expect(host.platformView).assertEqual(firstView);
+      expect(host.getDVModel().children.length).assertEqual(1);
+      expect(firstView.attachedCount).assertEqual(1);
+      expect(params['width']).assertEqual(320);
+      expect(params['height']).assertEqual(180);
+      expect(params['left']).assertEqual(7);
+      expect(params['top']).assertEqual(9);
+      expect(controller.platformViews.get(777)).assertEqual(firstView);
+
+      controller.render(777, secondView, 640, 360, 11, 13);
+
+      expect(params['width']).assertEqual(640);
+      expect(params['height']).assertEqual(360);
+      expect(params['left']).assertEqual(11);
+      expect(params['top']).assertEqual(13);
+      expect(controller.viewIdWithNodeController.get(777)).assertEqual(nodeBefore);
+      expect(controller.platformViews.get(777)).assertEqual(firstView);
+      expect(host.getDVModel().children.length).assertEqual(1);
+      expect(host.platformView).assertEqual(firstView);
+      expect(firstView.attachedCount).assertEqual(1);
+      expect(secondView.attachedCount).assertEqual(0);
+      controller.dispose(777);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('restart disposes all sparse view ids', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      const host: FakeFlutterViewHost = attachController(controller as Any as PlatformViewsController, factory);
+      const textures: FakeTextureRegistry = controller.textureRegistry as FakeTextureRegistry;
+      controller.createForTextureLayer(makeRequest(3));
+      controller.createForTextureLayer(makeRequest(503));
+      controller.createForTextureLayer(makeRequest(9003));
+
+      controller.onPreEngineRestart();
+
+      expect(factory.views.length).assertEqual(3);
+      expect(factory.views[0].disposeCalls).assertEqual(1);
+      expect(factory.views[1].disposeCalls).assertEqual(1);
+      expect(factory.views[2].disposeCalls).assertEqual(1);
+      expect(factory.views[0].detachedCount).assertEqual(1);
+      expect(factory.views[1].detachedCount).assertEqual(1);
+      expect(factory.views[2].detachedCount).assertEqual(1);
+      expect(controller.platformViews.size).assertEqual(0);
+      expect(controller.platformViewParentInfo.size).assertEqual(0);
+      // dispose() retains texture-id lookups; unregisteredTextureIds verifies that all three textures were released.
+      expect(controller.viewIdWithNodeController.size).assertEqual(0);
+      expect(controller.viewWrappers.size).assertEqual(0);
+      expect(controller.hasTextureViews()).assertEqual(false);
+      expect(host.getDVModel().children.length).assertEqual(0);
+      expect(textures.unregisteredTextureIds.length).assertEqual(3);
       controller.detachFromView();
       controller.detach();
     });

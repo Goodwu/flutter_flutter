@@ -25,6 +25,8 @@ import { DartMessenger } from '../../../../../../main/ets/embedding/engine/dart/
 import { IncomingMethodCallHandler } from '../../../../../../main/ets/plugin/common/MethodChannel';
 import { BinaryReply } from '../../../../../../main/ets/plugin/common/BinaryMessenger';
 import DfxLog from '../../../../../../main/ets/util/DfxLog';
+import ArrayList from '@ohos.util.ArrayList';
+import { TextEditingDelta } from '../../../../../../main/ets/plugin/editing/TextEditingDelta';
 
 class FakeTextInputHandler implements TextInputMethodHandler {
   showCalls: number = 0;
@@ -43,13 +45,17 @@ class FakeTextInputHandler implements TextInputMethodHandler {
   setDevicePixelRatioCalls: number = 0;
   setEditableSizeAndTransformCalls: number = 0;
   handleChangeFocusCalls: number = 0;
+  lastEditingState: TextEditState | null = null;
 
   show(): void { this.showCalls++; }
   hide(): void { this.hideCalls++; }
   setClient(textInputClientId: number, configuration: Configuration | null): void { this.setClientCalls++; }
   updateConfig(configuration: Configuration | null): void { this.updateConfigCalls++; }
   setPlatformViewClient(id: number, usesVirtualDisplay: boolean): void { this.setPlatformViewClientCalls++; }
-  setEditingState(editingState: TextEditState): void { this.setEditingStateCalls++; }
+  setEditingState(editingState: TextEditState): void {
+    this.setEditingStateCalls++;
+    this.lastEditingState = editingState;
+  }
   clearClient(): void { this.clearClientCalls++; }
   setSystemUiChangeListener(): void { this.setSystemUiChangeListenerCalls++; }
   getKeyboardFocusState(): boolean { this.getKeyboardFocusStateCalls++; return true; }
@@ -64,6 +70,22 @@ class FakeTextInputHandler implements TextInputMethodHandler {
   finishAutofillContext(shouldSave: boolean): void { this.finishAutofillContextCalls++; }
 }
 
+class ThrowingPlatformViewHandler extends FakeTextInputHandler {
+  setPlatformViewClient(id: number, usesVirtualDisplay: boolean): void {
+    throw new Error('platform-view-failed');
+  }
+}
+
+class RecordingPlatformViewHandler extends FakeTextInputHandler {
+  lastPlatformViewId: number = -1;
+  lastUsesVirtualDisplay: boolean = false;
+  setPlatformViewClient(id: number, usesVirtualDisplay: boolean): void {
+    this.lastPlatformViewId = id;
+    this.lastUsesVirtualDisplay = usesVirtualDisplay;
+    this.setPlatformViewClientCalls++;
+  }
+}
+
 class FakeMethodResult2 implements MethodResult {
   successCalls: number = 0;
   errorCalls: number = 0;
@@ -71,6 +93,22 @@ class FakeMethodResult2 implements MethodResult {
   success(result: Any): void { this.successCalls++; }
   error(errorCode: string, errorMessage: string, errorDetails: Any): void { this.errorCalls++; }
   notImplemented(): void { this.notImplCalls++; }
+}
+
+/**
+ * Records outbound invokeMethod traffic so outbound requests can be
+ * asserted on the message they actually send. The MethodChannel under
+ * TextInputChannel is embedding-owned (not a system namespace), so
+ * substituting a recording stand-in for it is an honest observation point.
+ */
+class RecordingOutboundChannel {
+  methods: string[] = new Array<string>();
+  args: Any[] = new Array<Any>();
+  invokeMethod(method: string, args: Any, callback?: MethodResult): void {
+    this.methods.push(method);
+    this.args.push(args);
+  }
+  setMethodCallHandler(handler: Any): void {}
 }
 
 function getTextInputChannel(): TextInputChannel {
@@ -84,6 +122,22 @@ function makeInputTypeJson(name: string, signed: boolean = false, decimal: boole
   return { name: name, signed: signed, decimal: decimal };
 }
 
+function makeDeltaBatch(): ArrayList<TextEditingDelta> {
+  const batch = new ArrayList<TextEditingDelta>();
+  batch.add(new TextEditingDelta('before', 1, 1, -1, -1, 0, 1, 'B'));
+  return batch;
+}
+
+function expectTextEditStateError(text: string, selectionStart: number, selectionEnd: number,
+  composingStart: number, composingEnd: number, expectedMessage: string): void {
+  let message = '';
+  try {
+    new TextEditState(text, selectionStart, selectionEnd, composingStart, composingEnd);
+  } catch (e) {
+    message = (e as Error).message;
+  }
+  expect(message).assertContain(expectedMessage);
+}
 
 class TicFakeBinaryReply implements BinaryReply {
   replyCount: number = 0;
@@ -856,6 +910,193 @@ export default function textInputChannelTest() {
       args.set('transform', transform);
       dispatchTicMethodCall(setup, 'TextInput.setEditableSizeAndTransform', args);
       expect(setup.channel).not().assertNull();
+    });
+  });
+
+  describe('TextInputChannel.outboundRequests', () => {
+    it('requestExistingInputState sends the request over the channel', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const outbound = new RecordingOutboundChannel();
+      (channel as Any).channel = outbound;
+      channel.requestExistingInputState();
+      expect(outbound.methods.length).assertEqual(1);
+      expect(outbound.methods[0]).assertEqual('TextInputClient.requestExistingInputState');
+      expect(outbound.args[0]).assertNull();
+    });
+
+    it('sends the commit content action', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const outbound = new RecordingOutboundChannel();
+      (channel as Any).channel = outbound;
+      channel.commitContent(7);
+      expect(outbound.methods.length).assertEqual(1);
+      expect(outbound.methods[0]).assertEqual('TextInputClient.performAction');
+      expect(outbound.args[0][0]).assertEqual(7);
+      expect(outbound.args[0][1]).assertEqual('TextInputAction.commitContent');
+    });
+
+    it('accepts a private command as a no-op', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const outbound = new RecordingOutboundChannel();
+      (channel as Any).channel = outbound;
+      // performPrivateCommand is an empty override: nothing may reach Dart.
+      channel.performPrivateCommand(7, 'custom', null);
+      expect(outbound.methods.length).assertEqual(0);
+    });
+
+    it('delegates keyboard focus state to the active handler', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      channel.setTextInputMethodHandler(new FakeTextInputHandler());
+      expect(channel.getKeyboardFocusState()).assertEqual(true);
+    });
+  });
+
+  describe('TextInputChannel.editingDeltas', () => {
+    it('converts every delta in a batch to JSON', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const result = channel.createEditingDeltaJSON(makeDeltaBatch());
+      expect(result.deltas.length).assertEqual(1);
+      expect(result.deltas[0].oldText).assertEqual('before');
+      expect(result.deltas[0].deltaText).assertEqual('B');
+    });
+
+    it('sends a non-empty delta batch and ignores an empty batch', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const outbound = new RecordingOutboundChannel();
+      (channel as Any).channel = outbound;
+      channel.updateEditingStateWithDeltas(3, makeDeltaBatch());
+      expect(outbound.methods.length).assertEqual(1);
+      expect(outbound.methods[0]).assertEqual('TextInputClient.updateEditingStateWithDeltas');
+      // The payload is [clientId, { deltas: [...] }].
+      expect(outbound.args[0][0]).assertEqual(3);
+      expect(outbound.args[0][1].deltas.length).assertEqual(1);
+      expect(outbound.args[0][1].deltas[0].deltaText).assertEqual('B');
+      // An empty batch must not produce a second send.
+      channel.updateEditingStateWithDeltas(3, new ArrayList<TextEditingDelta>());
+      expect(outbound.methods.length).assertEqual(1);
+    });
+  });
+
+  describe('Configuration.fromMap.nestedValues', () => {
+    it('maps nested fields and content MIME types', Level.LEVEL1, () => {
+      const inner: Any = {
+        inputAction: 'TextInputAction.done',
+        inputType: makeInputTypeJson('TextInputType.text')
+      };
+      const map: Map<string, Any> = new Map<string, Any>();
+      map.set('inputAction', 'TextInputAction.done');
+      map.set('inputType', makeInputTypeJson('TextInputType.text'));
+      map.set('fields', new Array<Any>(inner));
+      map.set('contentCommitMimeTypes', new Array<Any>('text/plain', 'image/png'));
+      const config = Configuration.fromMap(map);
+      expect(config.fields.length).assertEqual(1);
+      expect(config.contentCommitMimeTypes.length).assertEqual(2);
+      expect(config.contentCommitMimeTypes[1]).assertEqual('image/png');
+    });
+  });
+
+  describe('TextEditState.validation', () => {
+    it('rejects every invalid selection and composing boundary', Level.LEVEL1, () => {
+      expectTextEditStateError('a', -2, -1, -1, -1, 'invalid selection');
+      expectTextEditStateError('a', -1, -1, -2, -1, 'invalid composing range');
+      expectTextEditStateError('a', -1, -1, 0, 2, 'invalid composing start');
+      expectTextEditStateError('a', 2, 2, -1, -1, 'invalid selection start');
+      expectTextEditStateError('a', 0, 2, -1, -1, 'invalid selection end');
+    });
+  });
+
+  describe('TextInputCallback.remainingRoutes', () => {
+    it('returns without replying when the callback handler is cleared', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      channel.setTextInputMethodHandler(new FakeTextInputHandler());
+      const callback = channel.textInputCallback!;
+      (callback as Any).textInputMethodHandler = null;
+      const result = new FakeMethodResult2();
+      callback.onMethodCall(new MethodCall('TextInput.show', null), result);
+      expect(result.successCalls).assertEqual(0);
+      expect(result.errorCalls).assertEqual(0);
+      expect(result.notImplCalls).assertEqual(0);
+    });
+
+    it('accepts absent platform view client arguments and replies success', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const handler = new FakeTextInputHandler();
+      channel.setTextInputMethodHandler(handler);
+      const result = new FakeMethodResult2();
+      channel.textInputCallback!.onMethodCall(
+        new MethodCall('TextInput.setPlatformViewClient', null), result);
+      expect(handler.setPlatformViewClientCalls).assertEqual(1);
+      expect(result.successCalls).assertEqual(1);
+      expect(result.errorCalls).assertEqual(0);
+    });
+
+    it('replies with an error when the platform view client handler throws', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      channel.setTextInputMethodHandler(new ThrowingPlatformViewHandler());
+      const result = new FakeMethodResult2();
+      channel.textInputCallback!.onMethodCall(
+        new MethodCall('TextInput.setPlatformViewClient', null), result);
+      expect(result.errorCalls).assertEqual(1);
+      expect(result.successCalls).assertEqual(0);
+    });
+
+    it('forwards platform view id and virtual display flag from map arguments', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      const handler = new RecordingPlatformViewHandler();
+      channel.setTextInputMethodHandler(handler);
+      const args = new Map<string, Object>();
+      args.set('platformViewId', 44);
+      args.set('usesVirtualDisplay', true);
+      const result = new FakeMethodResult2();
+      channel.textInputCallback!.onMethodCall(new MethodCall('TextInput.setPlatformViewClient', args), result);
+      expect(handler.lastPlatformViewId).assertEqual(44);
+      expect(handler.lastUsesVirtualDisplay).assertTrue();
+      expect(handler.setPlatformViewClientCalls).assertEqual(1);
+      expect(result.successCalls).assertEqual(1);
+    });
+
+    it('catches cursor lookup failures for an unknown view', Level.LEVEL1, () => {
+      const channel = getTextInputChannel();
+      channel.registerTextInputMethodHandler(new FakeTextInputHandler(), 'missing_text_input_view');
+      const args = new Map<string, Object>();
+      args.set('x', 1);
+      args.set('y', 2);
+      args.set('width', 3);
+      args.set('height', 4);
+      const result = new FakeMethodResult2();
+      channel.textInputCallback!.onMethodCall(new MethodCall('TextInput.setCaretRect', args), result);
+      expect(result.successCalls).assertEqual(1);
+    });
+
+    it('debounces a second editing state and delivers the latest value', Level.LEVEL0, async (done: Function) => {
+      const channel = getTextInputChannel();
+      const handler = new FakeTextInputHandler();
+      channel.setTextInputMethodHandler(handler);
+      const first: Any = {
+        text: 'first', selectionBase: 1, selectionExtent: 1, composingBase: -1, composingExtent: -1
+      };
+      const second: Any = {
+        text: 'second', selectionBase: 2, selectionExtent: 2, composingBase: -1, composingExtent: -1
+      };
+      const firstResult = new FakeMethodResult2();
+      const secondResult = new FakeMethodResult2();
+      channel.textInputCallback!.onMethodCall(new MethodCall('TextInput.setEditingState', first), firstResult);
+      channel.textInputCallback!.onMethodCall(new MethodCall('TextInput.setEditingState', second), secondResult);
+      expect(firstResult.successCalls).assertEqual(1);
+      expect(secondResult.successCalls).assertEqual(1);
+      expect(handler.setEditingStateCalls).assertEqual(1);
+      // The second delivery rides a fixed 200ms production debounce timer.
+      // Poll for it (bounded deadline) instead of sleeping a hardcoded
+      // 300ms: the exact fire moment varies under load, but the deadline
+      // only has to exceed the interval. Assertions run in the main flow so
+      // a timeout surfaces as a normal failure.
+      for (let i = 0; i < 20 && handler.setEditingStateCalls < 2; i++) {
+        await new Promise<void>((resolve: Function) => setTimeout(resolve, 25));
+      }
+      expect(handler.setEditingStateCalls).assertEqual(2);
+      expect(handler.lastEditingState?.text).assertEqual('second');
+      channel.setTextInputMethodHandler(null);
+      done();
     });
   });
 }

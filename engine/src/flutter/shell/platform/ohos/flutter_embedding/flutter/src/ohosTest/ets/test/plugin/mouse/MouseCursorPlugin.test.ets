@@ -57,4 +57,11 @@ export default function mouseCursorPluginTest() {
       plugin.activateSystemCursor('');
     });
   });
+
+  // 'none' cursor kind: activateSystemCursor('none') calls the real
+  // pointer.setPointerVisibleSync(false) whose success/failure is only
+  // observable through the multimodal-input system; the pointer namespace is
+  // on the do-not-mock list, so there is no honest single-shot assertion for
+  // it here. Behavior parity is covered by the non-'none' paths above plus
+  // the integration gate.
 }

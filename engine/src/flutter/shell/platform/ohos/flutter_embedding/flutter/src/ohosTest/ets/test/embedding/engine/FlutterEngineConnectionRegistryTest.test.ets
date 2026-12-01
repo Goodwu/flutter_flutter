@@ -19,13 +19,84 @@ import PlatformViewsController from '../../../../../main/ets/plugin/platform/Pla
 import common from '@ohos.app.ability.common';
 import FlutterEngineConnectionRegistry from '../../../../../main/ets/embedding/engine/FlutterEngineConnectionRegistry';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
+import UIAbility from '@ohos.app.ability.UIAbility';
+import Want from '@ohos.app.ability.Want';
+import Any from '../../../../../main/ets/plugin/common/Any';
+import AbilityAware from '../../../../../main/ets/embedding/engine/plugins/ability/AbilityAware';
+import ExclusiveAppComponent from '../../../../../main/ets/embedding/ohos/ExclusiveAppComponent';
+import {
+  AbilityPluginBinding,
+  NewWantListener,
+  OnSaveStateListener,
+  WindowFocusChangedListener
+} from '../../../../../main/ets/embedding/engine/plugins/ability/AbilityPluginBinding';
 
 class TestFlutterPlugin implements FlutterPlugin {
   attached = false;
   detached = false;
-  onAttachedToEngine(binding: FlutterPluginBinding): void { this.attached = true; }
+  binding: FlutterPluginBinding | null = null;
+  onAttachedToEngine(binding: FlutterPluginBinding): void {
+    this.attached = true;
+    this.binding = binding;
+  }
   onDetachedFromEngine(binding: FlutterPluginBinding): void { this.detached = true; }
   getUniqueClassName(): string { return 'TestFlutterPlugin'; }
+}
+
+class TestAbilityAwarePlugin implements FlutterPlugin, AbilityAware {
+  readonly name: string;
+  readonly throwOnDetach: boolean;
+  abilityBinding: AbilityPluginBinding | null = null;
+  attachedToAbilityCalls: number = 0;
+  detachedFromAbilityCalls: number = 0;
+  detachedFromEngineCalls: number = 0;
+
+  constructor(name: string = 'TestAbilityAwarePlugin', throwOnDetach: boolean = false) {
+    this.name = name;
+    this.throwOnDetach = throwOnDetach;
+  }
+
+  getUniqueClassName(): string { return this.name; }
+  onAttachedToEngine(binding: FlutterPluginBinding): void {}
+  onDetachedFromEngine(binding: FlutterPluginBinding): void { this.detachedFromEngineCalls++; }
+  onAttachedToAbility(binding: AbilityPluginBinding): void {
+    this.abilityBinding = binding;
+    this.attachedToAbilityCalls++;
+  }
+  onDetachedFromAbility(): void {
+    this.detachedFromAbilityCalls++;
+    if (this.throwOnDetach) {
+      throw new Error('ability detach failed');
+    }
+  }
+}
+
+class TestExclusiveAbility implements ExclusiveAppComponent<UIAbility> {
+  readonly ability: UIAbility;
+  detachCalls: number = 0;
+
+  constructor(ability: UIAbility) {
+    this.ability = ability;
+  }
+
+  detachFromFlutterEngine(): void { this.detachCalls++; }
+  getAppComponent(): UIAbility { return this.ability; }
+}
+
+class RecordingAbilityListener implements NewWantListener, WindowFocusChangedListener, OnSaveStateListener {
+  newWantCalls: number = 0;
+  focusCalls: number = 0;
+  saveCalls: number = 0;
+  restoreCalls: number = 0;
+
+  onNewWant(want: Want, launchParams: AbilityConstant.LaunchParam): void { this.newWantCalls++; }
+  onWindowFocusChanged(hasFocus: boolean): void { this.focusCalls++; }
+  onSaveState(reason: AbilityConstant.StateType,
+    wantParam: Record<string, Object>): AbilityConstant.OnSaveResult {
+    this.saveCalls++;
+    return AbilityConstant.OnSaveResult.ALL_AGREE;
+  }
+  onRestoreInstanceState(wantParam: Record<string, Object>): void { this.restoreCalls++; }
 }
 
 export default function FlutterEngineConnectionRegistryTest() {
@@ -34,6 +105,12 @@ export default function FlutterEngineConnectionRegistryTest() {
   let context: common.UIAbilityContext;
   const platformViewsController = new PlatformViewsController();
   const pluginClassName = 'test';
+  const createRegistry = (): FlutterEngineConnectionRegistry => {
+    return new FlutterEngineConnectionRegistry(context, flutterEngine, flutterEngine.getFlutterLoader());
+  };
+  const createAbility = (): TestExclusiveAbility => {
+    return new TestExclusiveAbility(context as Any as UIAbility);
+  };
 
   describe('FlutterEngineConnectionRegistryTest', () => {
 
@@ -142,4 +219,114 @@ export default function FlutterEngineConnectionRegistryTest() {
       expect(threw).assertEqual(false);
     });
   })
+
+  describe('FlutterEngineConnectionRegistry.abilityPlugins', () => {
+    it('adds and removes an ability aware plugin while attached', 0, () => {
+      const registry = createRegistry();
+      const ability = createAbility();
+      const plugin = new TestAbilityAwarePlugin();
+      registry.attachToAbility(ability);
+      registry.add(plugin);
+      expect(plugin.attachedToAbilityCalls).assertEqual(1);
+      expect(plugin.abilityBinding!.getAbility() === ability.ability).assertEqual(true);
+
+      registry.remove(plugin.name);
+      expect(plugin.detachedFromAbilityCalls).assertEqual(1);
+      expect(plugin.detachedFromEngineCalls).assertEqual(1);
+      expect(registry.has(plugin.name)).assertEqual(false);
+    });
+
+    it('detaches the previous exclusive ability when reattaching', 0, () => {
+      const registry = createRegistry();
+      const plugin = new TestAbilityAwarePlugin();
+      const first = createAbility();
+      const second = createAbility();
+      registry.add(plugin);
+      registry.attachToAbility(first);
+      registry.attachToAbility(second);
+      expect(first.detachCalls).assertEqual(1);
+      expect(plugin.detachedFromAbilityCalls).assertEqual(1);
+      expect(plugin.attachedToAbilityCalls).assertEqual(2);
+
+      registry.detachFromAbility();
+      expect(plugin.detachedFromAbilityCalls).assertEqual(2);
+    });
+
+    it('logs a detach failure and still clears the attached ability', 0, () => {
+      const registry = createRegistry();
+      const plugin = new TestAbilityAwarePlugin('ThrowingAbilityAwarePlugin', true);
+      registry.add(plugin);
+      registry.attachToAbility(createAbility());
+      let threw = false;
+      try {
+        registry.detachFromAbility();
+      } catch (e) {
+        threw = true;
+      }
+      expect(threw).assertEqual(false);
+      expect(plugin.detachedFromAbilityCalls).assertEqual(1);
+      registry.detachFromAbility();
+      expect(plugin.detachedFromAbilityCalls).assertEqual(1);
+    });
+  });
+
+  describe('FlutterEngineConnectionRegistry.abilityListenerRouting', () => {
+    it('routes ability events and removes every listener type', 0, () => {
+      const registry = createRegistry();
+      const plugin = new TestAbilityAwarePlugin();
+      const listener = new RecordingAbilityListener();
+      registry.add(plugin);
+      registry.attachToAbility(createAbility());
+      const binding = plugin.abilityBinding!;
+      binding.addOnNewWantListener(listener);
+      binding.addOnWindowFocusChangedListener(listener);
+      binding.addOnSaveStateListener(listener);
+      const want: Want = { bundleName: 'test.bundle', abilityName: 'TestAbility' };
+      const launchParam = { launchReason: 0, lastExitReason: 0 } as Any as AbilityConstant.LaunchParam;
+      const wantParam: Record<string, Object> = {};
+
+      registry.onNewWant(want, launchParam);
+      registry.onWindowFocusChanged(true);
+      expect(registry.onSaveState(AbilityConstant.StateType.CONTINUATION, wantParam))
+        .assertEqual(AbilityConstant.OnSaveResult.ALL_AGREE);
+      registry.onRestoreInstanceState(wantParam);
+      expect(listener.newWantCalls).assertEqual(1);
+      expect(listener.focusCalls).assertEqual(1);
+      expect(listener.saveCalls).assertEqual(1);
+      expect(listener.restoreCalls).assertEqual(1);
+
+      binding.removeOnNewWantListener(listener);
+      binding.removeOnWindowFocusChangedListener(listener);
+      binding.removeOnSaveStateListener(listener);
+      registry.onNewWant(want, launchParam);
+      registry.onWindowFocusChanged(false);
+      registry.onSaveState(AbilityConstant.StateType.CONTINUATION, wantParam);
+      registry.onRestoreInstanceState(wantParam);
+      expect(listener.newWantCalls).assertEqual(1);
+      expect(listener.focusCalls).assertEqual(1);
+      expect(listener.saveCalls).assertEqual(1);
+      expect(listener.restoreCalls).assertEqual(1);
+    });
+  });
+
+  describe('FlutterEngineConnectionRegistry.pluginBindingAssets', () => {
+    it('exposes loader assets and the empty default plugin', 0, () => {
+      const registry = createRegistry();
+      const plugin = new TestFlutterPlugin();
+      registry.add(plugin);
+      const binding = plugin.binding!;
+      const assets = binding.getFlutterAssets();
+      const loader = flutterEngine.getFlutterLoader();
+      expect(assets.getAssetFilePathByName('images/icon.png', 'sample'))
+        .assertEqual(loader.getLookupKeyForAsset('images/icon.png', 'sample'));
+      expect(assets.getAssetFilePathBySubpath('images/icon.png', 'sample'))
+        .assertEqual(loader.getLookupKeyForAsset('images/icon.png', 'sample'));
+
+      const empty = registry.get('missing-plugin');
+      expect(empty.getUniqueClassName()).assertEqual('');
+      empty.onAttachedToEngine(binding);
+      empty.onDetachedFromEngine(binding);
+      expect(registry.has('missing-plugin')).assertEqual(false);
+    });
+  });
 }

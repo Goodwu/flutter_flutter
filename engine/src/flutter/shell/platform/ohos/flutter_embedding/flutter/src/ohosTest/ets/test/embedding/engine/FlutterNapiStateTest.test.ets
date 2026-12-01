@@ -18,6 +18,12 @@ import { PlatformMessageHandler } from '../../../../../main/ets/embedding/engine
 import { EngineLifecycleListener } from '../../../../../main/ets/embedding/engine/FlutterEngine';
 import { Action } from '../../../../../main/ets/embedding/engine/systemchannels/AccessibilityChannel';
 import Any from '../../../../../main/ets/plugin/common/Any';
+import FlutterManager from '../../../../../main/ets/embedding/ohos/FlutterManager';
+import TouchEventProcessor from '../../../../../main/ets/embedding/ohos/TouchEventProcessor';
+import { WindowConstraints } from '../../../../../main/ets/embedding/ohos/windowing/WindowingUtils';
+import resourceManager from '@ohos.resourceManager';
+import window from '@ohos.window';
+import { setShellHolderIdForGuardTest } from './CoveragePierceHelpers';
 import { describe, expect, it } from '@ohos/hypium';
 
 /**
@@ -110,6 +116,101 @@ class FakeAccessibilityDelegate implements AccessibilityDelegate {
   accessibilityStateChange(state: Boolean): void {
     this.stateCount++;
     this.lastState = state;
+  }
+}
+
+class FakeInspectorFrameNode {
+  id: number = 7;
+}
+
+class FakeWindowManager {
+  tooltipViewId: number = -1;
+  popupViewId: number = -1;
+  sizeViewId: number = -1;
+  width: number = -1;
+  height: number = -1;
+
+  updateTooltipPosition(viewId: number): void {
+    this.tooltipViewId = viewId;
+  }
+
+  updatePopupPosition(viewId: number): void {
+    this.popupViewId = viewId;
+  }
+
+  didUpdateViewSize(viewId: number, width: number, height: number): void {
+    this.sizeViewId = viewId;
+    this.width = width;
+    this.height = height;
+  }
+}
+
+class FakeWindowHost {
+  destroyCount: number = 0;
+  activateCount: number = 0;
+  width: number = -1;
+  height: number = -1;
+  title: string = '';
+  maximized: boolean | null = null;
+  minimized: boolean | null = null;
+  fullscreen: boolean | null = null;
+  limits: window.WindowLimits | null = null;
+
+  destroy(): void {
+    this.destroyCount++;
+  }
+
+  setWindowSize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
+  }
+
+  setWindowTitle(title: string): void {
+    this.title = title;
+  }
+
+  setWindowMaximized(maximized: boolean): void {
+    this.maximized = maximized;
+  }
+
+  setWindowMinimized(minimized: boolean): void {
+    this.minimized = minimized;
+  }
+
+  setWindowFullscreen(fullscreen: boolean): void {
+    this.fullscreen = fullscreen;
+  }
+
+  setWindowLimits(limits: window.WindowLimits): void {
+    this.limits = limits;
+  }
+
+  activate(): void {
+    this.activateCount++;
+  }
+}
+
+class FakeTouchEventProcessor {
+  touchCount: number = 0;
+  mouseCount: number = 0;
+  axisCount: number = 0;
+  lastTouch: Array<string> | null = null;
+  lastMouse: Array<string> | null = null;
+  lastAxis: Array<string> | null = null;
+
+  postTouchEvent(strings: Array<string>): void {
+    this.touchCount++;
+    this.lastTouch = strings;
+  }
+
+  postMouseEvent(strings: Array<string>): void {
+    this.mouseCount++;
+    this.lastMouse = strings;
+  }
+
+  postAxisEvent(strings: Array<string>): void {
+    this.axisCount++;
+    this.lastAxis = strings;
   }
 }
 
@@ -501,6 +602,180 @@ export default function FlutterNapiStateTest() {
         threw = true;
       }
       expect(threw).assertEqual(false); // L1091 F + L1095 T: mouse but no valid finger
+    })
+
+    it('TestInspectorDetachedGuards', 0, () => {
+      const napi = new FlutterNapi();
+      const frameNode = new FakeInspectorFrameNode();
+      napi.registerInspectorTreeGetter(frameNode);
+      napi.unregisterInspectorTreeGetter(frameNode);
+      expect(napi.nativeShellHolderId).assertEqual(null);
+      expect(napi.isAttached()).assertEqual(false);
+    })
+
+    it('TestHasInitFalseGuards', 0, () => {
+      const savedHasInit: boolean = (FlutterNapi as Any).hasInit as boolean;
+      (FlutterNapi as Any).hasInit = false;
+      try {
+        const napi = new FlutterNapi();
+        napi.attachToNative();
+        expect(napi.nativeShellHolderId).assertEqual(null);
+        napi.runBundleAndSnapshotFromLibrary('bundle', 'main', 'main.dart',
+          {} as resourceManager.ResourceManager, ['--trace-startup']);
+        expect(napi.isRunningDart).assertEqual(false);
+        expect(napi.nativeShellHolderId).assertEqual(null);
+      } finally {
+        (FlutterNapi as Any).hasInit = savedHasInit;
+      }
+      expect((FlutterNapi as Any).hasInit).assertEqual(savedHasInit);
+    })
+
+    it('TestZeroHolderMessageGuards', 0, () => {
+      const napi = new FlutterNapi();
+      setShellHolderIdForGuardTest(napi, 0);
+      napi.dispatchEmptyPlatformMessage('zero/empty', 11);
+      napi.dispatchPlatformMessage('zero/data', new ArrayBuffer(4), 2, 12);
+      napi.invokePlatformMessageEmptyResponseCallback(13);
+      napi.invokePlatformMessageResponseCallback(14, new ArrayBuffer(3), 1);
+      expect(napi.nativeShellHolderId).assertEqual(0);
+      expect(napi.isAttached()).assertEqual(true);
+    })
+
+    it('TestAccessibilityDetachedDoesNotStoreDelegate', 0, () => {
+      const napi = new FlutterNapi();
+      const delegate = new FakeAccessibilityDelegate();
+      napi.setAccessibilityDelegate(delegate, 21);
+      napi.accessibilityStateChange(false);
+      expect(napi.accessibilityDelegate).assertEqual(null);
+      expect(delegate.stateCount).assertEqual(0);
+      expect(delegate.lastState).assertEqual(null);
+    })
+
+    it('TestTextureDetachedAndZeroHolderGuardMatrix', 0, () => {
+      const pixelMap = {} as PixelMap;
+      const detached = new FlutterNapi();
+      detached.setTextureBackGroundPixelMap(31, pixelMap);
+      expect(detached.getTextureNativeWindowId(31)).assertEqual(0);
+      expect(detached.getTextureNativeWindowPtr(31)).assertEqual(BigInt('0'));
+      expect(detached.setExternalNativeImage(31, 32)).assertEqual(false);
+      expect(detached.setExternalNativeImagePtr(31, BigInt('32'))).assertEqual(false);
+      expect(detached.resetExternalTexture(31, true)).assertEqual(0);
+      expect(detached.nativeShellHolderId).assertEqual(null);
+
+      const zero = new FlutterNapi();
+      setShellHolderIdForGuardTest(zero, 0);
+      zero.setTextureBackGroundPixelMap(41, pixelMap);
+      expect(zero.getTextureNativeWindowId(41)).assertEqual(0);
+      expect(zero.getTextureNativeWindowPtr(41)).assertEqual(BigInt('0'));
+      expect(zero.setExternalNativeImage(41, 42)).assertEqual(false);
+      expect(zero.setExternalNativeImagePtr(41, BigInt('42'))).assertEqual(false);
+      expect(zero.resetExternalTexture(41, false)).assertEqual(0);
+      expect(zero.nativeShellHolderId).assertEqual(0);
+    })
+
+    it('TestWindowManagerForwardArguments', 0, () => {
+      const napi = new FlutterNapi();
+      const manager = new FakeWindowManager();
+      const originalManager = FlutterManager.getInstance();
+      const managerClass: Any = FlutterManager as Any;
+      managerClass.instance = manager;
+      try {
+        napi.updateTooltipPosition(5101);
+        napi.updatePopupPosition(5102);
+        napi.didUpdateViewSize(5103, 640, 480);
+        expect(manager.tooltipViewId).assertEqual(5101);
+        expect(manager.popupViewId).assertEqual(5102);
+        expect(manager.sizeViewId).assertEqual(5103);
+        expect(manager.width).assertEqual(640);
+        expect(manager.height).assertEqual(480);
+      } finally {
+        managerClass.instance = originalManager;
+      }
+      expect(FlutterManager.getInstance() === originalManager).assertEqual(true);
+    })
+
+    it('TestWindowHostForwardArguments', 0, () => {
+      const viewId: number = 5201;
+      const napi = new FlutterNapi();
+      const host = new FakeWindowHost();
+      const manager = new FlutterManager();
+      const managerState: Any = manager as Any;
+      const originalManager = FlutterManager.getInstance();
+      const managerClass: Any = FlutterManager as Any;
+      const constraints = new WindowConstraints();
+      constraints.hasViewConstraints = true;
+      constraints.viewMinWidth = 10;
+      constraints.viewMinHeight = 20;
+      constraints.viewMaxWidth = 300;
+      constraints.viewMaxHeight = 400;
+      managerClass.instance = manager;
+      try {
+        managerState.windowHosts.set(viewId, host);
+        napi.destroyWindowHost(viewId);
+        napi.setWindowSize(viewId, 640, 480);
+        napi.setWindowTitle(viewId, 'state-title');
+        napi.setWindowMaximized(viewId, true);
+        napi.setWindowMinimized(viewId, false);
+        napi.setWindowFullscreen(viewId, true);
+        napi.setWindowConstraints(viewId, constraints);
+        napi.activateWindow(viewId);
+
+        expect(host.destroyCount).assertEqual(1);
+        expect(host.width).assertEqual(640);
+        expect(host.height).assertEqual(480);
+        expect(host.title).assertEqual('state-title');
+        expect(host.maximized).assertEqual(true);
+        expect(host.minimized).assertEqual(false);
+        expect(host.fullscreen).assertEqual(true);
+        expect(host.limits?.minWidth).assertEqual(10);
+        expect(host.limits?.minHeight).assertEqual(20);
+        expect(host.limits?.maxWidth).assertEqual(300);
+        expect(host.limits?.maxHeight).assertEqual(400);
+        expect(host.activateCount).assertEqual(1);
+      } finally {
+        managerState.windowHosts.delete(viewId);
+        managerClass.instance = originalManager;
+      }
+      expect(managerState.windowHosts.has(viewId)).assertEqual(false);
+      expect(FlutterManager.getInstance() === originalManager).assertEqual(true);
+    })
+
+    it('TestMouseAxisAndTextureArbiterForwarding', 0, () => {
+      const processor = new FakeTouchEventProcessor();
+      const originalProcessor = TouchEventProcessor.getInstance();
+      const processorClass: Any = TouchEventProcessor as Any;
+      const napi = new FlutterNapi();
+      processorClass.instance = processor;
+      try {
+        setShellHolderIdForGuardTest(napi, 0);
+        (napi as Any).hybridCompositionEnabledCached = true;
+        let arbiterCount: number = 0;
+        napi.setTextureTouchArbiter((): boolean => {
+          arbiterCount++;
+          return true;
+        });
+        const touch: Array<string> = ['touch', '1'];
+        const mouse: Array<string> = ['mouse', '2'];
+        const axis: Array<string> = ['axis', '3'];
+        napi.onTouchEvent(touch);
+        napi.onMouseEvent(mouse);
+        napi.onAxisEvent(axis);
+
+        expect(arbiterCount).assertEqual(1);
+        expect(processor.touchCount).assertEqual(1);
+        expect(processor.mouseCount).assertEqual(1);
+        expect(processor.axisCount).assertEqual(1);
+        expect(processor.lastTouch === touch).assertEqual(true);
+        expect(processor.lastMouse === mouse).assertEqual(true);
+        expect(processor.lastAxis === axis).assertEqual(true);
+
+        napi.setTextureTouchArbiter((): boolean => false);
+        napi.onTouchEvent(['ignored']);
+        expect(processor.touchCount).assertEqual(1);
+      } finally {
+        processorClass.instance = originalProcessor;
+      }
+      expect(TouchEventProcessor.getInstance() === originalProcessor).assertEqual(true);
     })
   })
 }

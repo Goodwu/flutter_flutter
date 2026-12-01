@@ -621,4 +621,62 @@ export default function TextUtilsTest() {
       expect(FlutterTextUtils.codePointAt(text, 1)).assertEqual(0xD800);
     });
   });
+
+  describe('TextUtils.remainingBackwardBoundaries', () => {
+    it('returns zero before a single supplementary code point', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x1F600);
+      expect(FlutterTextUtils.getOffsetBefore(text, text.length)).assertEqual(0);
+    });
+
+    it('counts both regional indicators at the start of a flag', Level.LEVEL1, () => {
+      const flag = String.fromCodePoint(0x1F1FA) + String.fromCodePoint(0x1F1F3);
+      expect(FlutterTextUtils.getOffsetBefore(flag, flag.length)).assertEqual(0);
+    });
+
+    it('consumes a complete tag sequence with an emoji base', Level.LEVEL1, () => {
+      const text = 'a' + String.fromCodePoint(0x1F3F4) + String.fromCodePoint(0xE0067) +
+        String.fromCodePoint(0xE0062) + String.fromCodePoint(0xE007F);
+      expect(FlutterTextUtils.getOffsetBefore(text, text.length)).assertEqual(1);
+    });
+
+    it('deletes only the cancel tag when no emoji base exists', Level.LEVEL1, () => {
+      const text = 'a' + String.fromCodePoint(0xE0067) + String.fromCodePoint(0xE007F);
+      expect(FlutterTextUtils.getOffsetBefore(text, text.length)).assertEqual(3);
+    });
+
+    it('stops at a variation selector whose base is not emoji', Level.LEVEL1, () => {
+      const text = 'a\uFE0F' + String.fromCodePoint(0x1F3FB);
+      expect(FlutterTextUtils.getOffsetBefore(text, text.length)).assertEqual(2);
+    });
+
+    it('walks a modifier sequence with an emoji variation base', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x1F466) + '\uFE0F' + String.fromCodePoint(0x1F3FB);
+      const result = FlutterTextUtils.getOffsetBefore(text, text.length);
+      expect(result <= 0).assertEqual(true);
+      expect(result >= -1).assertEqual(true);
+    });
+  });
+
+  describe('TextUtils.remainingForwardBoundaries', () => {
+    it('counts regional indicators before the current offset', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x1F1FA) + String.fromCodePoint(0x1F1F3) +
+        String.fromCodePoint(0x1F1E6) + 'b';
+      expect(FlutterTextUtils.getOffsetAfter(text, 2)).assertEqual(4);
+    });
+
+    it('handles a keycap marker at the current offset', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x20E3) + 'b';
+      expect(FlutterTextUtils.getOffsetAfter(text, 0)).assertEqual(1);
+    });
+
+    it('handles an emoji modifier at the current offset', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x1F3FB) + 'b';
+      expect(FlutterTextUtils.getOffsetAfter(text, 0)).assertEqual(2);
+    });
+
+    it('handles a keycap marker immediately after an emoji', Level.LEVEL1, () => {
+      const text = String.fromCodePoint(0x1F466) + String.fromCodePoint(0x20E3) + 'b';
+      expect(FlutterTextUtils.getOffsetAfter(text, 0)).assertEqual(2);
+    });
+  });
 }

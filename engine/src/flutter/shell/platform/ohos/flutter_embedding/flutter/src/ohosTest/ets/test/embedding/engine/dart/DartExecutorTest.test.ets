@@ -15,7 +15,8 @@
 import { beforeAll, describe, expect, it } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { Options } from '../../../../../../main/ets/embedding/engine/FlutterEngineGroup';
-import DartExecutor, { DartEntrypoint } from '../../../../../../main/ets/embedding/engine/dart/DartExecutor';
+import DartExecutor, { DartEntrypoint, DartCallback } from '../../../../../../main/ets/embedding/engine/dart/DartExecutor';
+import { FlutterCallbackInformation } from '../../../../../../main/ets/view/FlutterCallbackInformation';
 import { resourceManager } from '@kit.LocalizationKit';
 import Any from '../../../../../../main/ets/plugin/common/Any';
 import FlutterNapi from '../../../../../../main/ets/embedding/engine/FlutterNapi';
@@ -85,6 +86,25 @@ export default function DartExecutorTest() {
         dartExecutor.setIsolateServiceIdListener({ onIsolateServiceIdAvailable: (id: string) => {} } as Any);
       } catch (e) { threw = true; }
       expect(threw).assertEqual(false);
+    });
+
+    it('getPendingChannelResponseCount returns zero without pending replies', 0, () => {
+      expect(dartExecutor.getPendingChannelResponseCount()).assertEqual(0);
+    });
+
+    it('getIsolateServiceId starts empty', 0, () => {
+      expect(dartExecutor.getIsolateServiceId()).assertEqual('');
+    });
+
+    it('DartCallback stores its configuration and renders a readable description', 0, () => {
+      const handle = new FlutterCallbackInformation('callbackName', 'callbackClassName', 'callbackLibraryPath');
+      const callback = new DartCallback(assetManager, 'path/to/bundle', handle);
+      expect(callback.pathToBundle).assertEqual('path/to/bundle');
+      expect(callback.resourceManager).assertEqual(assetManager);
+      const text: string = `${callback}`;
+      expect(text).assertContain('path/to/bundle');
+      expect(text).assertContain('callbackLibraryPath');
+      expect(text).assertContain('callbackName');
     });
 
     it('notifyLowMemoryWarning does not throw', 0, () => {

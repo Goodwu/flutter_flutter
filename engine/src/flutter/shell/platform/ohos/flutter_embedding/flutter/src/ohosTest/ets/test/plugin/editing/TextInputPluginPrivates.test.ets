@@ -17,6 +17,31 @@ function makeState(text: string, compStart: number, compEnd: number): TextEditSt
   return new TextEditState(text, 0, text.length, compStart, compEnd);
 }
 
+class AutofillStub {
+  uniqueIdentifier: string;
+  editState: TextEditState;
+
+  constructor(uniqueId: string, editState: TextEditState) {
+    this.uniqueIdentifier = uniqueId;
+    this.editState = editState;
+  }
+}
+
+class AutofillConfigStub {
+  autofill: AutofillStub | undefined;
+  fields: AutofillConfigStub[];
+
+  constructor(autofill: AutofillStub | undefined, fields: AutofillConfigStub[] = []) {
+    this.autofill = autofill;
+    this.fields = fields;
+  }
+}
+
+function makeAutofillConfig(uniqueId: string, fallbackText: string,
+  fields: AutofillConfigStub[] = []): AutofillConfigStub {
+  return new AutofillConfigStub(new AutofillStub(uniqueId, makeState(fallbackText, -1, -1)), fields);
+}
+
 export default function textInputPluginPrivatesTest() {
   describe('TextInputMethodHandlerImpl.private.static.methods.via.bracket.access', () => {
     let handlerCls: Any;
@@ -92,6 +117,52 @@ export default function textInputPluginPrivatesTest() {
         const before = makeState('hello', 0, 2);
         const after = makeState('hxllo', 0, 2);
         expect(fn(before, after)).assertEqual(true);
+      }
+    });
+
+    it('mergeAutofillFieldConfigs: merges snapshots fields and focused override', 0, () => {
+      const fn: Function = handlerCls?.['mergeAutofillFieldConfigs'];
+      expect(fn).not().assertNull();
+      if (fn) {
+        const snapshot = new Map<string, AutofillConfigStub>();
+        snapshot.set('saved', makeAutofillConfig('saved', 'saved-text'));
+        snapshot.set('shared', makeAutofillConfig('shared', 'snapshot-text'));
+        const field = makeAutofillConfig('field', 'field-text');
+        const focused = makeAutofillConfig('shared', 'focused-text', [field, new AutofillConfigStub(undefined)]);
+
+        const merged: Map<string, AutofillConfigStub> = fn(snapshot, focused);
+
+        expect(merged.size).assertEqual(3);
+        expect(merged.get('saved')!.autofill!.editState.text).assertEqual('saved-text');
+        expect(merged.get('field')!.autofill!.editState.text).assertEqual('field-text');
+        expect(merged.get('shared')!.autofill!.editState.text).assertEqual('focused-text');
+        expect(snapshot.get('shared')!.autofill!.editState.text).assertEqual('snapshot-text');
+        const withoutSnapshot: Map<string, AutofillConfigStub> = fn(null, makeAutofillConfig('only', 'only-text'));
+        expect(withoutSnapshot.size).assertEqual(1);
+      }
+    });
+
+    it('enrichFieldTextsSnapshot: preserves typed text and fills only fallbacks', 0, () => {
+      const fn: Function = handlerCls?.['enrichFieldTextsSnapshot'];
+      expect(fn).not().assertNull();
+      if (fn) {
+        const configs = new Map<string, AutofillConfigStub>();
+        configs.set('typed', makeAutofillConfig('typed', 'fallback'));
+        configs.set('empty', makeAutofillConfig('empty', 'empty-fallback'));
+        configs.set('missing', makeAutofillConfig('missing', 'missing-fallback'));
+        configs.set('blank', makeAutofillConfig('blank', ''));
+        configs.set('plain', new AutofillConfigStub(undefined));
+        const texts = new Map<string, string>();
+        texts.set('typed', 'user-text');
+        texts.set('empty', '');
+
+        fn(texts, configs);
+
+        expect(texts.get('typed')).assertEqual('user-text');
+        expect(texts.get('empty')).assertEqual('empty-fallback');
+        expect(texts.get('missing')).assertEqual('missing-fallback');
+        expect(texts.has('blank')).assertEqual(false);
+        expect(texts.size).assertEqual(3);
       }
     });
   });
