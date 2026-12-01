@@ -189,6 +189,16 @@ class View extends StatefulWidget {
     return result!;
   }
 
+  /// Overrides the [FlutterView] that [View.of] and [View.maybeOf] return within
+  /// [child].
+  ///
+  /// This changes view lookup without creating a native view or changing the
+  /// rendering target.
+  @internal
+  static Widget wrapScope({required FlutterView view, required Widget child}) {
+    return _ViewScope(view: view, child: child);
+  }
+
   /// Returns the [PipelineOwner] parent to which a child [View] should attach
   /// its [PipelineOwner] to.
   ///

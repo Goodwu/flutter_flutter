@@ -5,16 +5,19 @@
 import 'dart:convert';
 import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
+
 import '../widgets/split_view_config.dart';
+import '../widgets/split_view_manager.dart';
 import 'message_codecs.dart';
 import 'platform_channel.dart';
 
-/// Split view configuration loader.
+/// Receives split-view configuration and window status from OpenHarmony.
 ///
-/// Reads split view configuration from OhOS platform via SystemChannel.
-/// The ETS engine pushes config to Dart through flutter/split_view_config_system
-/// channel immediately after Dart isolate starts, which is the fastest way
-/// to get config without blocking the first frame.
+/// The embedder sends JSON on `flutter/split_view_config_system`. Configuration
+/// is applied to the app's split-view options, while the platform window
+/// state is stored independently of the configuration.
+@internal
 class SplitViewConfigLoader {
   /// Returns the singleton [SplitViewConfigLoader] instance.
   factory SplitViewConfigLoader() => _instance;
@@ -37,14 +40,21 @@ class SplitViewConfigLoader {
     return fullConfig;
   }
 
-  /// Registers the platform channel handler that receives the config pushed
-  /// by the ETS engine on isolate start.
+  /// Registers the handler for configuration and window status messages.
+  ///
+  /// The embedder waits for a configuration reply before sending its cached
+  /// window status. This keeps a status message from replacing buffered
+  /// configuration before the handler is registered.
   void setupSystemChannel() {
     const channel = BasicMessageChannel<String>(_systemChannelName, StringCodec());
     channel.setMessageHandler((String? message) async {
       if (message != null && message.isNotEmpty) {
         try {
           final fullConfig = jsonDecode(message) as Map<String, dynamic>;
+          // Status messages do not change the application's split-view options.
+          if (_tryApplyWindowStatus(fullConfig)) {
+            return '';
+          }
           final Map<String, dynamic> config = _extractSplitOptions(fullConfig);
           _rawConfig = config;
 
@@ -70,4 +80,22 @@ class SplitViewConfigLoader {
   void clearRawConfig() {
     _rawConfig = null;
   }
+}
+
+/// Handles [message] if `windowStatus` is its only key.
+///
+/// Returns true even if this payload is invalid, so it is not treated as
+/// configuration. Returns false for other messages.
+bool _tryApplyWindowStatus(Map<String, dynamic> message) {
+  if (message.length != 1 || !message.containsKey('windowStatus')) {
+    return false;
+  }
+  final Object? payload = message['windowStatus'];
+  if (payload is Map) {
+    final Object? value = payload['isSystemSplitScreen'];
+    if (value is bool) {
+      SplitViewManager().setWindowStatus(value);
+    }
+  }
+  return true;
 }

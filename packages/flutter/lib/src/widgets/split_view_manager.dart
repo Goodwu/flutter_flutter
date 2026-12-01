@@ -5,18 +5,20 @@
 // ignore_for_file: use_setters_to_change_properties
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../services/orientation_change_notifier.dart';
 import 'split_view_config.dart';
 
 /// Builder callback for the split-view placeholder page.
 /// Set by the app layer (WidgetsApp) so that navigator.dart (a foundational
 /// component) does not need to depend on Text, Image, or other UI widgets.
+@internal
 typedef SplitViewPlaceholderBuilder = Widget Function(BuildContext context);
 
 /// Holds the shared split-view state (active, fullscreen, landscape) and
 /// notifies listeners on change.
+@internal
 class SplitViewManager extends ChangeNotifier {
   /// Returns the singleton [SplitViewManager] instance.
   factory SplitViewManager() {
@@ -48,6 +50,13 @@ class SplitViewManager extends ChangeNotifier {
   void setRealHomePage(String? homePage) {
     _realHomePage = homePage;
   }
+
+  /// Whether split-view is enabled in `split_config.json`.
+  ///
+  /// False when the file is missing or both `enableWideWindowSplit` and
+  /// `enableSquareWindowSplit` are off. This is the config switch, not the
+  /// current two-pane layout.
+  bool get isSplitViewEnabled => SplitViewConfig().isEnabled;
 
   /// Whether split screen is active on current page.
   bool _isSplitViewActive = false;
@@ -95,6 +104,23 @@ class SplitViewManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _isSystemSplitScreen = false;
+
+  /// Whether the system window is in split-screen, independent of the app's
+  /// split-view layout.
+  @internal
+  bool get isSystemSplitScreen => _isSystemSplitScreen;
+
+  /// Updates [isSystemSplitScreen] and notifies listeners if it changed.
+  @internal
+  void setWindowStatus(bool isSystemSplitScreen) {
+    if (_isSystemSplitScreen == isSystemSplitScreen) {
+      return;
+    }
+    _isSystemSplitScreen = isSystemSplitScreen;
+    notifyListeners();
+  }
+
   /// Placeholder builder for split-view right panel when no detail page is shown.
   /// Set by the app layer (WidgetsApp) so that navigator.dart does not need
   /// to depend on UI widgets like Text or Image.
@@ -124,7 +150,7 @@ class SplitViewManager extends ChangeNotifier {
 
   /// Resets Navigator-related state to default values.
   ///
-  /// This is called by [SplitViewNavigatorPolicy.init] when a new Navigator
+  /// This is called by the split-view navigator policy when a new Navigator
   /// is created, to ensure the singleton doesn't hold stale state from a
   /// previous Navigator instance (e.g., after hot reload).
   ///
@@ -137,4 +163,57 @@ class SplitViewManager extends ChangeNotifier {
     _isForcedLandscape = false;
     notifyListeners();
   }
+}
+
+typedef _SplitVisibleRoutes = ({Route<dynamic>? left, Route<dynamic>? right});
+
+bool Function(Route<dynamic> route)? _routeIsShown;
+ValueListenable<_SplitVisibleRoutes>? Function(NavigatorState navigator)? _visibleRoutesOf;
+bool Function(NavigatorState navigator, Route<dynamic> route)? _suppressesTransition;
+bool Function(NavigatorState navigator)? _popupCoversPanes;
+
+/// Registers navigator-library implementations of the split-view route queries.
+///
+/// Not part of `package:flutter/widgets.dart`. Bound when a split-view policy
+/// is created so `routes.dart` can query pane state.
+@internal
+void bindSplitViewQueries({
+  required bool Function(Route<dynamic> route) routeIsShown,
+  required ValueListenable<({Route<dynamic>? left, Route<dynamic>? right})>? Function(
+    NavigatorState navigator,
+  )
+  visibleRoutesOf,
+  required bool Function(NavigatorState navigator, Route<dynamic> route) suppressesTransition,
+  required bool Function(NavigatorState navigator) popupCoversPanes,
+}) {
+  _routeIsShown = routeIsShown;
+  _visibleRoutesOf = visibleRoutesOf;
+  _suppressesTransition = suppressesTransition;
+  _popupCoversPanes = popupCoversPanes;
+}
+
+/// Whether [route] is assigned to a visible pane or is the current popup.
+@internal
+bool splitViewRouteIsShown(Route<dynamic> route) {
+  return _routeIsShown?.call(route) ?? route.isCurrent;
+}
+
+/// The routes assigned to the left and right panes, or null with no policy.
+@internal
+ValueListenable<({Route<dynamic>? left, Route<dynamic>? right})>? splitViewVisibleRoutesOf(
+  NavigatorState navigator,
+) {
+  return _visibleRoutesOf?.call(navigator);
+}
+
+/// Whether [route] should skip the transition used for stacked routes.
+@internal
+bool navigatorSuppressesSplitTransition(NavigatorState navigator, Route<dynamic> route) {
+  return _suppressesTransition?.call(navigator, route) ?? false;
+}
+
+/// Whether the top route is a [PopupRoute] while both panes are visible.
+@internal
+bool navigatorSplitViewPopupCoversPanes(NavigatorState navigator) {
+  return _popupCoversPanes?.call(navigator) ?? false;
 }

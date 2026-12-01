@@ -1521,6 +1521,27 @@ void main() {
       expect(mountedLog, <bool>[true, false, true, false]);
     });
 
+    testWidgets('overlayEntryIsInserted is false after remove while still mounted', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(emptyOverlay);
+      final overlay = overlayKey.currentState! as OverlayState;
+      final entry = OverlayEntry(builder: (BuildContext context) => const SizedBox());
+      addTearDown(entry.dispose);
+
+      expect(entry.isInserted, isFalse);
+      overlay.insert(entry);
+      expect(entry.isInserted, isTrue);
+      await tester.pump();
+      expect(entry.mounted, isTrue);
+
+      entry.remove();
+      expect(entry.isInserted, isFalse);
+      expect(entry.mounted, isTrue);
+      await tester.pump();
+      expect(entry.mounted, isFalse);
+    });
+
     testWidgets('throw if disposed before removal', (WidgetTester tester) async {
       await tester.pumpWidget(emptyOverlay);
       final overlay = overlayKey.currentState! as OverlayState;

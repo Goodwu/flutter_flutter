@@ -99,6 +99,54 @@ function stubAreaChangeCounter(view: FlutterView): Record<string, number> {
   return counts;
 }
 
+class FakeSplitViewChannel {
+  last: window.WindowStatusType | null = null;
+  calls: number = 0;
+
+  updateWindowStatus(status: window.WindowStatusType): void {
+    this.calls++;
+    this.last = status;
+  }
+}
+
+class FakeEngine {
+  splitChannel: FakeSplitViewChannel | null;
+
+  constructor(splitChannel: FakeSplitViewChannel | null) {
+    this.splitChannel = splitChannel;
+  }
+
+  getSplitViewConfigSystemChannel(): FakeSplitViewChannel | null {
+    return this.splitChannel;
+  }
+}
+
+class FakeMainWindow {
+  impl: () => window.WindowStatusType | undefined;
+
+  constructor(impl: () => window.WindowStatusType | undefined) {
+    this.impl = impl;
+  }
+
+  getWindowStatus(): window.WindowStatusType | undefined {
+    return this.impl();
+  }
+}
+
+function withFakeEngine(view: FlutterView, engine: FakeEngine, body: () => void): void {
+  const v: Any = view;
+  // Drop constructor-registered display/window listeners before the stub is
+  // attached. A live listener plus a stub engine is what killed the suite
+  // (displayChangeCallback -> getFlutterNapi is not callable).
+  v['unRegisterDefaultCallbacks']();
+  v['flutterEngine'] = engine;
+  try {
+    body();
+  } finally {
+    v['flutterEngine'] = null;
+  }
+}
+
 class FakeUiContext {
   vpPerPx: number;
 
@@ -393,6 +441,10 @@ class LifecycleEngine {
   }
 
   getSettingsChannel(): Any {
+    return null;
+  }
+
+  getSplitViewConfigSystemChannel(): FakeSplitViewChannel | null {
     return null;
   }
 
@@ -1631,6 +1683,154 @@ export default function flutterViewTest() {
       // here would hide registration failures from real callers.
       expect(subscribeThrew === true || (view as Any).statusBarClickSubscriber === subscriber)
         .assertTrue();
+    });
+  });
+
+  describe('FlutterView.reportWindowStatusToSplitView', () => {
+    it('does not throw when no engine is attached', Level.LEVEL1, () => {
+      const view = makeView('split-status-no-engine');
+      let threw = false;
+      try {
+        (view as Any)['reportWindowStatusToSplitView'](window.WindowStatusType.SPLIT_SCREEN);
+        (view as Any)['reportWindowStatusToSplitView']();
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.FULL_SCREEN);
+      } catch (e) {
+        threw = true;
+      }
+      expect(threw).assertEqual(false);
+    });
+
+    it('forwards an explicit status to the split-view channel', Level.LEVEL1, () => {
+      const view = makeView('split-status-forward');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['reportWindowStatusToSplitView'](window.WindowStatusType.SPLIT_SCREEN);
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.SPLIT_SCREEN);
+      });
+    });
+
+    it('windowStatusChangeCallback reports even when the view is inactive', Level.LEVEL1, () => {
+      const view = makeView('split-status-inactive');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['isActive'] = false;
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.SPLIT_SCREEN);
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.SPLIT_SCREEN);
+      });
+    });
+
+    it('reads mainWindow status when no argument is given', Level.LEVEL1, () => {
+      const view = makeView('split-status-main-window');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['mainWindow'] = new FakeMainWindow(
+          (): window.WindowStatusType => window.WindowStatusType.FULL_SCREEN
+        );
+        (view as Any)['reportWindowStatusToSplitView']();
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.FULL_SCREEN);
+      });
+    });
+
+    it('swallows getWindowStatus throws so attach is not broken', Level.LEVEL1, () => {
+      const view = makeView('split-status-throw');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['mainWindow'] = new FakeMainWindow((): window.WindowStatusType => {
+          throw new Error('unavailable');
+        });
+        let threw = false;
+        try {
+          (view as Any)['reportWindowStatusToSplitView']();
+        } catch (e) {
+          threw = true;
+        }
+        expect(threw).assertEqual(false);
+        expect(recorder.calls).assertEqual(0);
+      });
+    });
+
+    it('skips the report while the engine has no split-view channel', Level.LEVEL1, () => {
+      const view = makeView('split-status-no-channel');
+      withFakeEngine(view, new FakeEngine(null), () => {
+        let threw = false;
+        try {
+          (view as Any)['reportWindowStatusToSplitView'](window.WindowStatusType.SPLIT_SCREEN);
+          (view as Any)['reportWindowStatusToSplitView']();
+        } catch (e) {
+          threw = true;
+        }
+        expect(threw).assertEqual(false);
+      });
+    });
+
+    it('does not ask the window when the event carries the status', Level.LEVEL1, () => {
+      const view = makeView('split-status-event');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        let asked = 0;
+        (view as Any)['mainWindow'] = new FakeMainWindow((): window.WindowStatusType | undefined => {
+          asked++;
+          return undefined;
+        });
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.FULL_SCREEN);
+        expect(asked).assertEqual(0);
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.FULL_SCREEN);
+      });
+    });
+
+    it('ignores window statuses other than FULL_SCREEN and SPLIT_SCREEN', Level.LEVEL1, () => {
+      const view = makeView('split-status-unrelated');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.FLOATING);
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.MINIMIZE);
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.MAXIMIZE);
+        expect(recorder.calls).assertEqual(0);
+        expect(recorder.last).assertNull();
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.SPLIT_SCREEN);
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.FLOATING);
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.SPLIT_SCREEN);
+        (view as Any)['mainWindow'] = new FakeMainWindow(
+          (): window.WindowStatusType => window.WindowStatusType.MAXIMIZE
+        );
+        (view as Any)['reportWindowStatusToSplitView']();
+        expect(recorder.calls).assertEqual(1);
+        expect(recorder.last).assertEqual(window.WindowStatusType.SPLIT_SCREEN);
+      });
+    });
+
+    it('reports nothing while the window has no status yet', Level.LEVEL1, () => {
+      const view = makeView('split-status-unknown');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['mainWindow'] = new FakeMainWindow(
+          (): window.WindowStatusType | undefined => undefined
+        );
+        let threw = false;
+        try {
+          (view as Any)['reportWindowStatusToSplitView']();
+        } catch (e) {
+          threw = true;
+        }
+        expect(threw).assertEqual(false);
+        expect(recorder.calls).assertEqual(0);
+      });
+    });
+
+    it('the channel ends with the latest window status', Level.LEVEL1, () => {
+      const view = makeView('split-status-latest');
+      const recorder = new FakeSplitViewChannel();
+      withFakeEngine(view, new FakeEngine(recorder), () => {
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.SPLIT_SCREEN);
+        (view as Any)['windowStatusChangeCallback'](window.WindowStatusType.FULL_SCREEN);
+        expect(recorder.calls).assertEqual(2);
+        expect(recorder.last).assertEqual(window.WindowStatusType.FULL_SCREEN);
+      });
     });
   });
 

@@ -10,20 +10,25 @@ import Log from '../../../util/Log';
 import DartExecutor from '../dart/DartExecutor';
 import { common, bundleManager } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import window from '@ohos.window';
 
 const TAG: string = "SplitViewConfigSystemChannel";
 const CHANNEL_NAME: string = "flutter/split_view_config_system";
 const CONFIG_FILE_NAME: string = "split_config.json";
 
 /**
- * Channel for sending split-view configuration from OpenHarmony to Flutter.
- * This channel reads split-view config from a rawfile, injects the app icon,
- * and forwards the assembled config to Dart via a system message channel.
+ * Sends split-view configuration and system window status to Flutter.
+ * Configuration controls the layout within the app. Window status is only
+ * FULL_SCREEN vs SPLIT_SCREEN and is sent separately after Dart replies.
  */
 export default class SplitViewConfigSystemChannel {
   private channel: BasicMessageChannel<string>;
   private context: common.Context | null = null;
   private cachedConfigStr: string = '';
+  /** Most recent FULL_SCREEN/SPLIT_SCREEN report, or null before the first one. */
+  private isSystemSplitScreen: boolean | null = null;
+  /** Whether Dart has replied to configuration and status delivery can begin. */
+  private dartReady: boolean = false;
 
   /**
    * Constructs a new SplitViewConfigSystemChannel instance.
@@ -33,6 +38,38 @@ export default class SplitViewConfigSystemChannel {
   constructor(dartExecutor: DartExecutor, context: common.Context) {
     this.channel = new BasicMessageChannel<string>(dartExecutor, CHANNEL_NAME, StringCodec.INSTANCE);
     this.context = context;
+  }
+
+  /**
+   * Records FULL_SCREEN / SPLIT_SCREEN of the main window.
+   * Other WindowStatusType values have unrelated semantics and are ignored.
+   * Before the configuration reply, only the most recent status is retained.
+   * Status is not sent if no configuration has been sent.
+   * @param status - The current main window status.
+   */
+  updateWindowStatus(status: window.WindowStatusType): void {
+    if (status !== window.WindowStatusType.FULL_SCREEN &&
+        status !== window.WindowStatusType.SPLIT_SCREEN) {
+      return;
+    }
+    const isSplit: boolean = status === window.WindowStatusType.SPLIT_SCREEN;
+    if (isSplit === this.isSystemSplitScreen) {
+      return;
+    }
+    this.isSystemSplitScreen = isSplit;
+    if (this.dartReady) {
+      this.sendWindowStatus(isSplit);
+    }
+  }
+
+  private windowStatusPayload(isSplit: boolean): string {
+    return `{"windowStatus":{"isSystemSplitScreen":${isSplit}}}`;
+  }
+
+  private sendWindowStatus(isSplit: boolean): void {
+    const payload: string = this.windowStatusPayload(isSplit);
+    Log.i(TAG, `updateWindowStatus isSystemSplitScreen=${isSplit} payload=${payload}`);
+    this.channel.send(payload);
   }
 
   /**
@@ -63,9 +100,25 @@ export default class SplitViewConfigSystemChannel {
         Log.e(TAG, `Error injecting placeholderIconData: ${e}`);
       }
     }
+    // Suspend status delivery before sending configuration, so a status
+    // update cannot replace it in the one-message buffer.
+    this.dartReady = false;
     this.channel.resizeChannelBuffer(1);
     Log.i(TAG, 'Sending split view config to Dart via SystemChannel');
-    this.channel.send(configStr);
+    this.channel.send(configStr, (reply: string) => {
+      this.onConfigReply(reply);
+    });
+  }
+
+  /** Enables status delivery and sends the latest cached status, if available. */
+  private onConfigReply(_reply: string): void {
+    if (this.dartReady) {
+      return;
+    }
+    this.dartReady = true;
+    if (this.isSystemSplitScreen !== null) {
+      this.sendWindowStatus(this.isSystemSplitScreen);
+    }
   }
 
   private readConfigFromRawfile(): string | null {

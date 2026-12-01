@@ -195,6 +195,13 @@ class OverlayEntry implements Listenable {
   /// The [OverlayEntry] notifies its listeners when this value changes.
   bool get mounted => _overlayEntryStateNotifier?.value != null;
 
+  /// Whether this entry is currently inserted in an [Overlay].
+  ///
+  /// This becomes false as soon as [remove] detaches the entry, even if its
+  /// widget remains [mounted] until the overlay rebuilds.
+  @internal
+  bool get isInserted => _overlay != null;
+
   /// The currently mounted `_OverlayEntryWidgetState` built using this [OverlayEntry].
   ValueNotifier<_OverlayEntryWidgetState?>? _overlayEntryStateNotifier =
       ValueNotifier<_OverlayEntryWidgetState?>(null);
@@ -651,6 +658,7 @@ class OverlayState extends State<Overlay> with TickerProviderStateMixin {
   final List<OverlayEntry> _entries = <OverlayEntry>[];
 
   /// Whether this overlay contains [entry].
+  @internal
   bool containsEntry(OverlayEntry entry) => _entries.contains(entry);
 
   @protected

@@ -30,7 +30,9 @@ import 'focus_manager.dart';
 import 'focus_scope.dart';
 import 'focus_traversal.dart';
 import 'framework.dart';
+import 'gesture_detector.dart';
 import 'heroes.dart';
+import 'layout_builder.dart';
 import 'media_query.dart';
 import 'modal_barrier.dart';
 import 'notification_listener.dart';
@@ -41,6 +43,8 @@ import 'routes.dart';
 import 'split_view_config.dart';
 import 'split_view_manager.dart';
 import 'ticker_provider.dart';
+import 'transitions.dart';
+import 'view.dart';
 import 'visibility.dart';
 
 part 'split_view_navigator_policy.dart';
@@ -193,6 +197,8 @@ abstract class Route<T> extends _RoutePlaceholder {
 
   bool get _installed => _navigator != null;
   bool _isInstalledIn(NavigatorState state) => _navigator == state;
+
+  _SplitViewNavigatorPolicy? get _splitViewPolicy => _navigator?._splitViewPolicy;
 
   /// The settings for this route.
   ///
@@ -588,9 +594,15 @@ abstract class Route<T> extends _RoutePlaceholder {
   /// Whether this route is the top-most route on the navigator.
   ///
   /// If this is true, then [isActive] is also true.
+  ///
+  /// A route shown beside another in a two-pane layout may also report as
+  /// current.
   bool get isCurrent {
     if (!_installed) {
       return false;
+    }
+    if (identical(this, _splitViewPolicy?._related.route)) {
+      return _splitViewPolicy!._related.isCurrent;
     }
     final _RouteEntry? currentRouteEntry = _navigator!._lastRouteEntryWhereOrNull(
       _RouteEntry.isPresentPredicate,
@@ -604,10 +616,14 @@ abstract class Route<T> extends _RoutePlaceholder {
   /// Whether this route is the bottom-most active route on the navigator.
   ///
   /// If [isFirst] and [isCurrent] are both true then this is the only route on
-  /// the navigator (and [isActive] will also be true).
+  /// the navigator (and [isActive] will also be true). A route shown beside
+  /// the first route in a two-pane layout may also report as first.
   bool get isFirst {
     if (!_installed) {
       return false;
+    }
+    if (identical(this, _splitViewPolicy?._related.route)) {
+      return true;
     }
     final _RouteEntry? currentRouteEntry = _navigator!._firstRouteEntryWhereOrNull(
       _RouteEntry.isPresentPredicate,
@@ -622,6 +638,9 @@ abstract class Route<T> extends _RoutePlaceholder {
   @protected
   bool get hasActiveRouteBelow {
     if (!_installed) {
+      return false;
+    }
+    if (identical(this, _splitViewPolicy?._related.route)) {
       return false;
     }
     for (final _RouteEntry entry in _navigator!._history) {
@@ -644,7 +663,13 @@ abstract class Route<T> extends _RoutePlaceholder {
   /// If a higher route is entirely opaque, then the route will be active but not
   /// rendered. It is even possible for the route to be active but for the stateful
   /// widgets within the route to not be instantiated. See [ModalRoute.maintainState].
+  ///
+  /// A route shown beside another in a two-pane layout stays active even when
+  /// another route is shown in its place.
   bool get isActive {
+    if (identical(this, _splitViewPolicy?._related.route)) {
+      return true;
+    }
     return _navigator?._firstRouteEntryWhereOrNull(_RouteEntry.isRoutePredicate(this))?.isPresent ??
         false;
   }
@@ -3734,11 +3759,12 @@ class _History extends Iterable<_RouteEntry> with ChangeNotifier {
 /// A reference to this class can be obtained by calling [Navigator.of].
 class NavigatorState extends State<Navigator> with TickerProviderStateMixin, RestorationMixin {
   late GlobalKey<OverlayState> _overlayKey;
-  SplitViewNavigatorPolicy? _splitViewPolicy;
+  _SplitViewNavigatorPolicy? _splitViewPolicy;
   final _History _history = _History();
 
   /// Returns the [FocusScopeNode] that held primary focus when the
   /// outermost active popup was pushed, or null if not applicable.
+  @internal
   FocusScopeNode? getPopupPreviousFocusScope() {
     return _splitViewPolicy?.getPopupPreviousFocusScope();
   }
@@ -3852,12 +3878,12 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     // nested inside another Navigator that already has split view enabled.
     // This prevents nested split view (split view inside split view).
     if (defaultTargetPlatform == TargetPlatform.ohos &&
-        SplitViewNavigatorPolicy.isSplitViewEnabled &&
+        _SplitViewNavigatorPolicy.isSplitViewEnabled &&
         !_SplitViewScope.isInsideSplitView(context)) {
       // Initialize _overlayKey early for split-view mode, as
-      // SplitViewNavigatorPolicy needs to access it before restoreState runs.
+      // _SplitViewNavigatorPolicy needs to access it before restoreState runs.
       _overlayKey = GlobalKey<OverlayState>();
-      _splitViewPolicy = SplitViewNavigatorPolicy(this);
+      _splitViewPolicy = _SplitViewNavigatorPolicy(this);
       _splitViewPolicy!.init();
     }
 
@@ -3980,6 +4006,8 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
         entry.route.changedExternalState();
       }
     }
+    // The related route is owned by this navigator but is not in _history.
+    _splitViewPolicy?._related.entry?.route.changedExternalState();
   }
 
   /// Dispose all lingering router entries immediately.
@@ -3991,11 +4019,21 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     while (_history.isNotEmpty) {
       _disposeRouteEntry(_history.removeLast(), graceful: false);
     }
+    // The related route is owned by this navigator but is not in _history.
+    _splitViewPolicy?._related.dispose(immediate: true);
   }
 
   static void _disposeRouteEntry(_RouteEntry entry, {required bool graceful}) {
     for (final OverlayEntry overlayEntry in entry.route.overlayEntries) {
-      overlayEntry.remove();
+      // Conveyor may have already detached the entry from its pane overlay
+      // before the flying overlay is mounted.
+      if (entry.route._splitViewPolicy != null) {
+        if (overlayEntry.isInserted) {
+          overlayEntry.remove();
+        }
+      } else {
+        overlayEntry.remove();
+      }
     }
     if (graceful) {
       entry.dispose();
@@ -4103,6 +4141,8 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
         entry.route.changedExternalState();
       }
     }
+    // The related route is owned by this navigator but is not in _history.
+    _splitViewPolicy?._related.entry?.route.changedExternalState();
   }
 
   void _debugCheckDuplicatedPageKeys() {
@@ -4353,50 +4393,17 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       }
     }
 
-    // In split-view mode, preserve the home page when it's removed from the pages list.
-    // This ensures the home page remains visible in the primary pane while the secondary
-    // pane shows other pages, maintaining the split-view layout structure.
+    // Retain any home or paired source entries still needed by the split
+    // layout before marking unmatched entries for exit.
     if (_splitViewPolicy != null) {
-      final String? homePageNameForUpdatePages = _splitViewPolicy?.getHomePageNameIfReady();
-      if (homePageNameForUpdatePages != null) {
-        final bool homePageInNewPages = widget.pages.any(
-          (page) => page.name == homePageNameForUpdatePages,
-        );
-        if (homePageInNewPages) {
-          _preservedHomePageName = null;
-        } else {
-          _RouteEntry? homePageEntry;
-          for (var i = oldEntriesBottom; i <= oldEntriesTop; i++) {
-            final _RouteEntry entry = _history[i];
-            if (entry.route.settings.name == homePageNameForUpdatePages) {
-              homePageEntry = entry;
-              break;
-            }
-          }
-          if (homePageEntry != null) {
-            pageKeyToOldEntry.remove((homePageEntry.route.settings as Page<dynamic>).key);
-            _preservedHomePageName = homePageNameForUpdatePages;
-            if (homePageEntry.currentState != _RouteLifecycle.idle) {
-              homePageEntry.currentState = _RouteLifecycle.idle;
-            }
-            if (homePageEntry._isWaitingForExitingDecision) {
-              homePageEntry._isWaitingForExitingDecision = false;
-            }
-            newHistory.insert(0, homePageEntry);
-          } else {
-            // This should not happen in normal circumstances. Once split-view has
-            // identified a home page (homePageNameForUpdatePages != null), the
-            // home page entry should exist in the old history. If it's missing,
-            // something unexpected has occurred.
-            debugPrint(
-              'Warning: Split-view home page "$homePageNameForUpdatePages" was identified '
-              'but not found in the old history during _updatePages. '
-              'This may indicate an unexpected state transition.',
-            );
-            _preservedHomePageName = null;
-          }
-        }
-      }
+      _splitViewPolicy!._preparePageHistory(
+        newHistory: newHistory,
+        pageKeyToOldEntry: pageKeyToOldEntry,
+        oldEntriesBottom: oldEntriesBottom,
+        oldEntriesTop: oldEntriesTop,
+      );
+    } else {
+      _preservedHomePageName = null;
     }
 
     // Any remaining old routes that do not have a match will need to be removed.
@@ -4420,9 +4427,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       }
       final potentialPageToRemove = potentialEntryToRemove.route.settings as Page<dynamic>;
 
-      if (_splitViewPolicy != null &&
-          _preservedHomePageName != null &&
-          potentialPageToRemove.name == _preservedHomePageName) {
+      // Preservation applies to the entry itself, not to other entries with
+      // the same route name.
+      if (_splitViewPolicy != null && newHistory.contains(potentialEntryToRemove)) {
         previousOldPageRouteEntry = potentialEntryToRemove;
         continue;
       }
@@ -4524,6 +4531,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
   void _flushHistoryUpdates({bool rearrangeOverlay = true}) {
     assert(_debugLocked && !_debugUpdatingPage);
     _flushingHistory = true;
+    final _SplitViewNavigatorPolicy? policy = _splitViewPolicy;
+    policy?._beginHistoryFlush();
+    rearrangeOverlay = rearrangeOverlay && !(policy?._deferOverlay ?? false);
     // Clean up the list, sending updates to the routes that changed. Notably,
     // we don't send the didChangePrevious/didChangeNext updates to those that
     // did not change at this point, because we're not yet sure exactly what the
@@ -4541,7 +4551,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     while (index >= 0) {
       switch (entry!.currentState) {
         case _RouteLifecycle.add:
-          assert(rearrangeOverlay);
+          // Split view can install the route now and assign its overlay
+          // entries after computing the destination panes.
+          assert(rearrangeOverlay || (policy?._deferOverlay ?? false));
           entry.handleAdd(
             navigator: this,
             previousPresent: _getRouteBefore(index - 1, _RouteEntry.isPresentPredicate)?.route,
@@ -4557,7 +4569,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
         case _RouteLifecycle.push:
         case _RouteLifecycle.pushReplace:
         case _RouteLifecycle.replace:
-          assert(rearrangeOverlay);
+          // A cross-pane transition can defer overlay assignment without
+          // deferring the route's push lifecycle.
+          assert(rearrangeOverlay || (policy?._deferOverlay ?? false));
           entry.handlePush(
             navigator: this,
             previous: previous?.route,
@@ -4697,8 +4711,11 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     _splitViewPolicy?.updateHomePageCache();
     _splitViewPolicy?.updateHomePageReady();
     if (rearrangeOverlay) {
-      if (_splitViewPolicy != null) {
-        _splitViewPolicy!.rearrangeSplitOverlays();
+      if (policy != null) {
+        // The transition owns its overlay entries until it completes.
+        if (!policy._conveyor.running) {
+          policy.rearrangeSplitOverlays();
+        }
       } else {
         overlay?.rearrange(_allRouteOverlayEntries);
       }
@@ -4707,6 +4724,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       _serializableHistory.update(_history);
     }
     _flushingHistory = false;
+    if (policy != null) {
+      policy._endHistoryFlush(rearrangeOverlay: rearrangeOverlay);
+    }
   }
 
   void _flushObserverNotifications() {
@@ -5209,10 +5229,15 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
         // to skip transition animation for immediate switch.
         _splitViewPolicy!.clearAllEntriesForPush();
         entry.currentState = _RouteLifecycle.add;
+        _splitViewPolicy!._clearSplitPins();
       } else if (_splitViewPolicy!.shouldClearRightStackOnPushByRoute(entry)) {
         // Split-view: If the push originates from the home page, clear all
         // detail entries on the right side so the new page takes over.
         _splitViewPolicy!.clearRightEntriesForPush();
+        _splitViewPolicy!._clearSplitPins();
+      } else {
+        // Other pushes use the current mode's rules for retaining the left pane.
+        _splitViewPolicy!._applySplitPushRules(entry);
       }
     }
     assert(() {
@@ -5358,12 +5383,20 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     // push the new page to the right side instead of replacing the home page.
     // _pushEntry will handle clearing the right-side stack and resetting
     // _callerRoute, so we only need to change the entry state and delegate.
-    final SplitViewNavigatorPolicy? policy = _splitViewPolicy;
-    if (policy != null && policy.shouldInterceptNavigationFromHomePage()) {
+    final _SplitViewNavigatorPolicy? policy = _splitViewPolicy;
+    if (policy != null &&
+        (policy.shouldInterceptNavigationFromHomePage() || policy._isCallerRelatedPage)) {
       // Convert pushReplace to push: skip the replacement of current route.
+      // A related page is not in history; replacing would complete the home
+      // route and dispose both it and the related page.
       entry.currentState = _RouteLifecycle.push;
       _pushEntry(entry);
       return;
+    }
+    // Clear routes above the pin. The current top stays present so the
+    // replacement complete below matches HEAD.
+    if (policy != null) {
+      policy._applySplitPushRules(entry, viaReplacement: true);
     }
     assert(() {
       _debugLocked = true;
@@ -5380,11 +5413,15 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
         .lastWhere(_RouteEntry.isPresentPredicate)
         .complete(result, isReplaced: true, imperativeRemoval: true);
     _history.add(entry);
+    // Replacement may change the pinned left pane and the new right pane.
+    // Update both in this commit.
     _flushHistoryUpdates();
     assert(() {
       _debugLocked = false;
       return true;
     }());
+    // This caller is consumed. The next operation must not inherit it.
+    policy?.clearCallerRoute();
     _afterNavigation(entry.route);
   }
 
@@ -5475,13 +5512,15 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     // Unlike push, pushAndRemoveUntil must be intercepted even when there
     // are no detail entries, because the while loop would otherwise mark
     // the home page itself for removal.
-    final SplitViewNavigatorPolicy? policy = _splitViewPolicy;
+    final _SplitViewNavigatorPolicy? policy = _splitViewPolicy;
     if (policy != null && policy.shouldInterceptNavigationFromHomePage()) {
       // _pushEntry will handle clearing the right-side stack and resetting
       // _callerRoute, so we just delegate.
       _pushEntry(entry);
       return;
     }
+    // Predicates apply to the full stack, including a split-view pin.
+    // The policy only clears above a pin, so it is not consulted here.
     assert(() {
       _debugLocked = true;
       return true;
@@ -5503,6 +5542,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       _debugLocked = false;
       return true;
     }());
+    // Drop the caller after the clear so an old left-pane identity does
+    // not affect the next navigation.
+    policy?.clearCallerRoute();
     _afterNavigation(entry.route);
   }
 
@@ -5577,6 +5619,7 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       'The specified oldRoute has already been removed from the Navigator.',
     );
     final bool wasCurrent = oldRoute.isCurrent;
+    _splitViewPolicy?._didReplaceEntry(_history[index], entry);
     _history.insert(index + 1, entry);
     _history[index].complete(null, isReplaced: true, imperativeRemoval: true);
     _flushHistoryUpdates();
@@ -5584,6 +5627,8 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       _debugLocked = false;
       return true;
     }());
+
+    _splitViewPolicy?.clearCallerRoute();
     if (wasCurrent) {
       _afterNavigation(entry.route);
     }
@@ -5667,6 +5712,9 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       index -= 1;
     }
     assert(index >= 0, 'There are no routes below the specified anchorRoute.');
+    // Even if this is not the stack top, a left-pane pin may point at it.
+    // Migrate the entry reference first.
+    _splitViewPolicy?._didReplaceEntry(_history[index], entry);
     _history.insert(index + 1, entry);
     _history[index].complete(null, isReplaced: true, imperativeRemoval: true);
     _flushHistoryUpdates();
@@ -5674,6 +5722,8 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       _debugLocked = false;
       return true;
     }());
+    // Same as replace: do not leave this caller for the next navigation.
+    _splitViewPolicy?.clearCallerRoute();
   }
 
   /// Whether the navigator can be popped.
@@ -5715,6 +5765,12 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
   ///    to define the route's `willPop` method.
   @optionalTypeArgs
   Future<bool> maybePop<T extends Object?>([T? result]) async {
+    // Drop a leftover idle lookup so platform back is not treated as a
+    // pop from the home page. Must run before any await.
+    if (!(_splitViewPolicy?._callerIsFresh ?? true)) {
+      _splitViewPolicy!.clearCallerRoute();
+    }
+
     final _RouteEntry? lastEntry = _lastRouteEntryWhereOrNull(_RouteEntry.isPresentPredicate);
     if (lastEntry == null) {
       return false;
@@ -5745,16 +5801,15 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
       return false;
     }
 
-    // Split-view: When the preserved home page sits at the bottom of _history
-    // and only one non-preserved route remains on top, the delegate's onPopPage
-    // will block the pop (its route stack has only 1 entry, not counting the
-    // preserved home). In this case, the app should exit (bubble) instead of
-    // attempting a pop that will be silently blocked.
+    // A preserved home entry is absent from Navigator.pages. When only one
+    // declared page remains, let the back request bubble rather than ask the
+    // delegate to pop its last page. A popup can still be dismissed first.
     if (_splitViewPolicy != null &&
         _preservedHomePageName != null &&
         _history.length >= 2 &&
         _history[0].route.settings.name == _preservedHomePageName &&
-        identical(lastEntry, _history[1])) {
+        identical(lastEntry, _history[1]) &&
+        lastEntry.route is! PopupRoute) {
       return false;
     }
 
@@ -5803,7 +5858,7 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     }());
     // Split-view: block pop if it originates from the home page, because
     // the home page must remain visible on the left side.
-    final SplitViewNavigatorPolicy? policy = _splitViewPolicy;
+    final _SplitViewNavigatorPolicy? policy = _splitViewPolicy;
     if (policy != null && policy.shouldBlockPopFromHomePageByRoute(result)) {
       assert(() {
         _debugLocked = false;
@@ -5853,6 +5908,10 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
   /// ```
   /// {@end-tool}
   void popUntil(RoutePredicate predicate) {
+    if (_splitViewPolicy != null && !_splitViewPolicy!._conveyorSuppressed) {
+      _splitViewPolicy!._suppressConveyorWhile(() => popUntil(predicate));
+      return;
+    }
     _RouteEntry? candidate = _lastRouteEntryWhereOrNull(_RouteEntry.isPresentPredicate);
     while (candidate != null) {
       if (predicate(candidate.route)) {
@@ -5876,6 +5935,10 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
   /// {@macro flutter.widgets.navigator.popUntil}
   @optionalTypeArgs
   void popUntilWithResult<T extends Object?>(RoutePredicate predicate, T? result) {
+    if (_splitViewPolicy != null && !_splitViewPolicy!._conveyorSuppressed) {
+      _splitViewPolicy!._suppressConveyorWhile(() => popUntilWithResult<T>(predicate, result));
+      return;
+    }
     _RouteEntry? candidate = _lastRouteEntryWhereOrNull(_RouteEntry.isPresentPredicate);
 
     while (candidate != null) {
@@ -5954,6 +6017,7 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     }
     assert(index >= 0, 'There are no routes below the specified anchorRoute.');
     _history[index].complete(result, isReplaced: false, imperativeRemoval: true);
+    // Removing a non-current route can change which entry anchors the left pane.
     _flushHistoryUpdates(rearrangeOverlay: false);
     assert(() {
       _debugLocked = false;
@@ -6001,6 +6065,8 @@ class NavigatorState extends State<Navigator> with TickerProviderStateMixin, Res
     // finalizeRoute can be called during _flushHistoryUpdates if a pop
     // finishes synchronously.
     if (!_flushingHistory) {
+      // Sync both panes when an exit animation finishes asynchronously.
+      // Skip while a history commit is already running.
       _flushHistoryUpdates(rearrangeOverlay: false);
     }
 
