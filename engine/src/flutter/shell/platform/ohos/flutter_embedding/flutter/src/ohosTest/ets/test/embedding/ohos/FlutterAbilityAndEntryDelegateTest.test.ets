@@ -39,7 +39,7 @@ const delegator = abilityDelegatorRegistry.getAbilityDelegator();
 /**
  * getCurrentTopAbility() queries mission info and needs system permissions this
  * test app does not hold (module.json5 declares no requestPermissions), so the
- * call fails systematically here 鈥?the same reason FlutterTextFieldUiTest and
+ * call fails systematically here —the same reason FlutterTextFieldUiTest and
  * WindowCheck wrap it in try/catch. Fall back to the ability-scoped global
  * context, the idiom already proven by FlutterEngineTest / FlutterNapiTest.
  */
@@ -398,7 +398,7 @@ export default function FlutterAbilityAndEntryDelegateTest() {
     })
 
     it('TestDoInitialFlutterViewRunSkipsWhenDartRunning', 0, async (done: Function) => {
-      // Warm engine: isExecutingDart() true 鈫?entrypoint skipped, split-view
+      // Warm engine: isExecutingDart() true →entrypoint skipped, split-view
       // config still sent.
       const delegate = new FlutterAbilityAndEntryDelegate();
       const engine = new FakeDelegateEngine();
@@ -409,8 +409,8 @@ export default function FlutterAbilityAndEntryDelegateTest() {
     })
 
     it('TestDoInitialFlutterViewRunWithHostNullRoute', 0, async (done: Function) => {
-      // Host present but initialRoute null 鈫?intent fallback (''), null
-      // library uri 鈫?default, null bundle path 鈫?findAppBundlePath().
+      // Host present but initialRoute null →intent fallback (''), null
+      // library uri →default, null bundle path →findAppBundlePath().
       const host = new FakeDelegateHost();
       const delegate = new FlutterAbilityAndEntryDelegate(host as ESObject as Host);
       delegate.onWindowStageCreate();
@@ -418,7 +418,7 @@ export default function FlutterAbilityAndEntryDelegateTest() {
     })
 
     it('TestDoInitialFlutterViewRunWithHostRouteAndBundle', 0, async (done: Function) => {
-      // Host with explicit initialRoute + library uri + bundle override 鈫?
+      // Host with explicit initialRoute + library uri + bundle override →
       // intent skipped, findAppBundlePath() skipped.
       const host = new FakeDelegateHost();
       host.initialRoute = '/home';
