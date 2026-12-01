@@ -3,22 +3,27 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE_HW file.
 
-# Single-machine staggered parallel shard scheduler for OHOS CI.
+# Single-machine bounded-concurrency shard scheduler for OHOS CI.
 #
-# Strategy: launch heavy shards first, then stagger lightweight shards
-# after a delay. This avoids the initial resource contention that occurs
-# when 14+ flutter test processes all start compiling simultaneously.
+# Strategy: keep a bounded pool of concurrent flutter test processes,
+# launching the next shard as soon as a slot frees. The queue orders heavy
+# shards first so the long poles start immediately.
 #
-# Wave 1 (t=0):  Heavy framework subshards (libraries x3, widgets x3)
-# Wave 2 (t=2m): Medium shards (misc, misc2, widget_extras, tool_tests_commands)
-# Wave 3 (t=4m): Light shards (slow, general, snippets, host_cross_arch)
-#
-# Wave 1 shards run with --coverage; after all shards finish, the shard lcov
-# files are merged into a summary report (lcov.info + HTML), as on
-# oh-3.35.7-dev.
+# Rationale (2026-11): the previous wave design launched 18 shards in three
+# bursts on a 4U8G executor, which exhausted memory/CPU and produced hangs
+# and resource-contention test failures. The pool caps the concurrency at
+# UT_MAX_CONCURRENT (default 10, sized for an 8U16G executor) so the load
+# stays within the machine's capacity; the queue order preserves the
+# heavy-first priority of the old waves.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FLUTTER_ROOT="$SCRIPT_DIR/../.."
+
+# Standalone-debugging guard: fail fast when the gate-injected WORK_DIR is
+# missing — PUB_CACHE, LOG_DIR and the changed-files repo path below all
+# derive from it, and an unset WORK_DIR would otherwise resolve those paths
+# against the filesystem root instead of aborting.
+[ -n "${WORK_DIR:-}" ] || { echo "FATAL: WORK_DIR is not set" >&2; exit 2; }
 
 export OHOS_CI=true
 export PUB_CACHE="${PUB_CACHE:-$WORK_DIR/pub_cache_shared}"
@@ -26,10 +31,93 @@ export PUB_CACHE="${PUB_CACHE:-$WORK_DIR/pub_cache_shared}"
 LOG_DIR="$WORK_DIR/Archive/out/unit_tests_logs"
 mkdir -p "$LOG_DIR"
 
+# Job-scoped cleanup for the HTTP/1.1 override that init_flutter_test_env.sh
+# writes to ~/.gitconfig (CI steps are separate shells, so env vars cannot
+# carry the setting across steps). Unset it when this - the last consumer -
+# finishes. Registered before any early exit so the skip paths clean up too;
+# an outer SIGKILL leaves the setting behind, which is harmless (the next
+# job's init re-sets the same value idempotently).
+cleanup_git_http11() {
+    git config --global --unset http.https://github.com.version 2>/dev/null || true
+}
+trap cleanup_git_http11 EXIT
+
+# Changed files, computed once and shared by both selection layers (the
+# engine-only skip-all check and the per-shard runIf match below). Empty =
+# fail-open (run everything).
+SEL_REPO="$WORK_DIR/third_party/flutter_flutter"
+CHANGED_FILES=""
+if [ -n "${PR_URL:-}" ] && [ -n "${TARGET_BRANCH:-}" ]; then
+    # core.quotePath=false: git escapes non-ASCII paths (e.g. CJK filenames) by
+    # default, and quoted lines would match no runIf pattern -> the shard
+    # group would be silently skipped (fail-CLOSED, a missed-test direction).
+    CHANGED_FILES="$(cd "$SEL_REPO" 2>/dev/null && \
+        git -c core.quotePath=false diff --name-only "gitcode/${TARGET_BRANCH}...HEAD" 2>/dev/null)"
+fi
+
+# --- Incremental selection: skip all Dart shards on engine-only PRs ---
+#
+# The 18 Dart shards test packages/** and dev/** of the framework repo,
+# executed by the UT job against the pinned bin/cache toolchain
+# artifacts (not the PR-built engine), so an engine-only PR leaves every
+# shard's inputs unchanged. Engine-side behavior is guarded by the
+# compile job, the engine static checks, and smoke; the daily full build
+# is the safety net for anything the PR gate misses.
+#
+# Rules (conservative, fail-open):
+#   * Daily builds (no PR_URL) always run everything.
+#   * Only files under engine/** count as engine-side. DEPS/DEPS_ohos are
+#     deliberately NOT engine-side here: they can bump the pinned Dart
+#     toolchain, which changes Dart test inputs -> run everything.
+#   * If the diff cannot be computed, run everything (fail-open).
+#
+# NOTE: this skip is bound to the pinned-artifact wiring. If the UT job
+# ever switches to running against the PR-built engine (upstream
+# monorepo style), this check must be removed together with it.
+should_skip_dart_shards() {
+    # $1 = changed-file list (computed once above; empty = fail-open).
+    # No --diff-filter=d here: deleted framework files must stay in the
+    # list, otherwise a PR that deletes packages/** while touching engine/**
+    # would be misclassified as engine-only (caught by AI review).
+    [ -n "${PR_URL:-}" ] || return 1
+    [ -n "$1" ] || return 1
+    if printf '%s\n' "$1" | grep -qvE '^engine/'; then
+        return 1
+    fi
+    return 0
+}
+
+if should_skip_dart_shards "$CHANGED_FILES"; then
+    echo "[$(date +%H:%M:%S)] Engine-only PR detected - all Dart UT shards skipped"
+    echo ""
+    echo "=========================================="
+    echo "  Parallel Shard Test Summary"
+    echo "=========================================="
+    echo "  RESULT: SKIPPED (engine-only change, Dart shard inputs unchanged)"
+    echo "=========================================="
+    exit 0
+fi
+
+# --- Concurrent shard pool size ---
+# Sized for an 8U16G executor: ~10 concurrent flutter test processes stay
+# within 16GB RAM while keeping ~8 cores busy. Override via the
+# UT_MAX_CONCURRENT environment variable if the executor class changes.
+# Validated: 0/negative would deadlock the launch loop (>= always true), a
+# non-numeric value silently disables the cap entirely — both fall back to 10.
+MAX_CONCURRENT="${UT_MAX_CONCURRENT:-10}"
+[[ "$MAX_CONCURRENT" =~ ^[1-9][0-9]*$ ]] || MAX_CONCURRENT=10
+
+# Coverage artifacts and per-shard diagnostics from previous builds would
+# pollute this build's merged report (the workspace is reused across
+# builds; a killed build leaves its test_output subdirs behind) — clear
+# both before shards run. Deletion here, not before the merge (the merge
+# reads the freshly-written files).
+rm -f "$FLUTTER_ROOT/packages/flutter/coverage"/lcov_*.info 2>/dev/null || true
+rm -rf "$FLUTTER_ROOT/test_output" 2>/dev/null || true
+
 # --- Helper: launch a shard ---
 
 declare -A SHARD_PIDS
-declare -A SHARD_LABELS
 
 launch_shard() {
     local shard="$1"
@@ -50,60 +138,140 @@ launch_shard() {
         label="${shard}_all"
     fi
 
+    # Label must be unique: a duplicate key would overwrite SHARD_PIDS and the
+    # overwritten pid would never be waited (its failure silently swallowed).
+    if [ -n "${SHARD_PIDS[$label]:-}" ]; then
+        echo "FATAL: duplicate shard label '$label'" >&2
+        exit 2
+    fi
+
+    # Per-shard hard bound (build 00073: 12 subshards hung in flutter test's
+    # infinite "loading" for 3.5h until the outer 4h wrapper killed everything).
+    # GNU timeout (no --foreground) puts the child in its own process group and
+    # kills the whole group on expiry, so run_shard_test.sh -> dart ->
+    # flutter_tester die together and `wait` below always returns. The 90-min
+    # budget is shared with run_shard_test.sh's internal retries
+    # (MAX_RETRIES=2): retries draw from the same budget. NOTE: $env_export/
+    # $extra_args are intentionally unquoted (word splitting desired; safe
+    # with the default IFS and the glob-free queue entries).
     if [ -n "$subshard" ]; then
-        env $env_export bash "$SCRIPT_DIR/run_shard_test.sh" "$shard" "$subshard" $extra_args &
+        timeout -k 60 5400 env $env_export bash "$SCRIPT_DIR/run_shard_test.sh" "$shard" "$subshard" $extra_args &
     else
-        env $env_export bash "$SCRIPT_DIR/run_shard_test.sh" "$shard" $extra_args &
+        timeout -k 60 5400 env $env_export bash "$SCRIPT_DIR/run_shard_test.sh" "$shard" $extra_args &
     fi
     pid=$!
     SHARD_PIDS[$label]=$pid
-    SHARD_LABELS[$pid]=$label
     echo "[$(date +%H:%M:%S)] START: $label (pid=$pid)"
 }
 
-# --- Wave 1: Heavy shards (t=0) ---
-# These are the longest-running shards. Start them first to maximize
-# parallel overlap with shorter shards that start later.
+# --- Shard queue: heavy shards first, then medium, then light ---
+# Each entry is "shard|subshard|extra_env|extra_args" (subshard/extra_env/
+# extra_args optional). The coverage shards carry their lcov output paths
+# as extra_args so the per-shard lcov files can be merged into a summary
+# report after all shards finish.
 
-echo "[$(date +%H:%M:%S)] Wave 1: Launching heavy framework shards"
+SHARD_QUEUE=(
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=1_3|--coverage --coverage-path=coverage/lcov_libraries_1_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=2_3|--coverage --coverage-path=coverage/lcov_libraries_2_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=3_3|--coverage --coverage-path=coverage/lcov_libraries_3_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=1_2|--coverage --coverage-path=coverage/lcov_libraries_non_material_1_2.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=2_2|--coverage --coverage-path=coverage/lcov_libraries_non_material_2_2.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=1_3|--coverage --coverage-path=coverage/lcov_widgets_1_3.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=2_3|--coverage --coverage-path=coverage/lcov_widgets_2_3.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=3_3|--coverage --coverage-path=coverage/lcov_widgets_3_3.info"
+    "tool_tests_commands|"
+    "framework_tests|misc|"
+    "analyze|"
+    "framework_tests|misc2|"
+    "framework_tests|widget_extras|"
+    "framework_tests|misc3|"
+    "framework_tests|slow|"
+    "tool_tests|general|"
+    "snippets|"
+    "tool_host_cross_arch_tests|"
+)
 
-launch_shard framework_tests libraries "OHOS_LIBRARIES_SUBSHARD=1_3" "--coverage --coverage-path=coverage/lcov_libraries_1_3.info"
-launch_shard framework_tests libraries "OHOS_LIBRARIES_SUBSHARD=2_3" "--coverage --coverage-path=coverage/lcov_libraries_2_3.info"
-launch_shard framework_tests libraries "OHOS_LIBRARIES_SUBSHARD=3_3" "--coverage --coverage-path=coverage/lcov_libraries_3_3.info"
-launch_shard framework_tests libraries "OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=1_2" "--coverage --coverage-path=coverage/lcov_libraries_non_material_1_2.info"
-launch_shard framework_tests libraries "OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=2_2" "--coverage --coverage-path=coverage/lcov_libraries_non_material_2_2.info"
-launch_shard framework_tests widgets   "OHOS_WIDGETS_SUBSHARD=1_3" "--coverage --coverage-path=coverage/lcov_widgets_1_3.info"
-launch_shard framework_tests widgets   "OHOS_WIDGETS_SUBSHARD=2_3" "--coverage --coverage-path=coverage/lcov_widgets_2_3.info"
-launch_shard framework_tests widgets   "OHOS_WIDGETS_SUBSHARD=3_3" "--coverage --coverage-path=coverage/lcov_widgets_3_3.info"
+# --- Per-shard changed-path selection (upstream .ci.yaml runIf lists) ---
+#
+# Ports upstream flutter's runIf lists onto our shards: a shard runs
+# only when at least one changed file matches the runIf patterns of its
+# upstream counterpart. Lists are verbatim upstream plus the OHOS
+# pipeline-file analogs (DEPS_ohos / .ci_ohos.yaml / ci/** for the
+# upstream DEPS / .ci.yaml entries) - DEPS_ohos pins the Dart SDK, so a
+# DEPS_ohos-only PR must run every shard.
+#
+# Mapping notes:
+#   * non_material is the OHOS split of the upstream libraries pool
+#     (all packages/flutter/test dirs except widgets and material) ->
+#     framework group. (Upstream "misc" runs directories OTHER than
+#     packages/flutter - a different pool.)
+#   * misc/misc2/misc3 run other-package tests; no exact upstream
+#     counterpart, conservatively mapped to the upstream misc list.
+#   * widget_extras is OHOS-specific; conservatively framework.
+#   * analyze, snippets, tool_host_cross_arch_tests have no upstream
+#     Linux target at all -> always run (conservative; the closest
+#     upstream analogs are Mac-only targets carrying the tool list).
+# Fail-open: an empty or uncomputable diff runs everything. The
+# upstream lists are inclusive (framework lists carry
+# packages/flutter_tools/**), so this only skips shards whose listed
+# paths the PR does not touch at all (e.g. docs-only changes).
 
-# --- Wave 2: Medium shards (t=2min) ---
-# Wait 2 minutes for the heavy shards to finish their initial compilation
-# and pub resolution, then start the medium-weight shards.
+FRAMEWORK_IF='^(dev/|packages/flutter/|packages/flutter_driver/|packages/integration_test/|packages/flutter_localizations/|packages/fuchsia_remote_debug_protocol/|packages/flutter_test/|packages/flutter_goldens/|packages/flutter_tools/|bin/|\.ci\.yaml$|\.ci_ohos\.yaml$|ci/|engine/|DEPS$|DEPS_ohos$)'
+MISC_IF='^(dev/|examples/api/|packages/flutter/|packages/flutter_driver/|packages/integration_test/|packages/flutter_localizations/|packages/fuchsia_remote_debug_protocol/|packages/flutter_test/|packages/flutter_goldens/|packages/flutter_tools/|bin/|\.ci\.yaml$|\.ci_ohos\.yaml$|ci/|engine/|DEPS$|DEPS_ohos$)'
+TOOL_IF='^(dev/|packages/flutter_tools/|bin/|\.ci\.yaml$|\.ci_ohos\.yaml$|ci/|engine/|DEPS$|DEPS_ohos$)'
 
-sleep 120
+shard_selected() {
+    [ -n "${PR_URL:-}" ] && [ -n "$CHANGED_FILES" ] || return 0
+    local key="$1" patterns=""
+    case "$key" in
+        framework) patterns="$FRAMEWORK_IF" ;;
+        misc)      patterns="$MISC_IF" ;;
+        tool)      patterns="$TOOL_IF" ;;
+        *) return 0 ;;
+    esac
+    printf '%s\n' "$CHANGED_FILES" | grep -qE "$patterns"
+}
 
-echo "[$(date +%H:%M:%S)] Wave 2: Launching medium shards"
+# Map a queue entry to its upstream counterpart's selection group.
+# non_material is the OHOS split of the upstream libraries pool -> the
+# framework list (upstream "misc" runs other packages, a different
+# pool). misc/misc2/misc3 run other-package tests with no exact
+# upstream counterpart; conservatively kept on the misc list.
+shard_key() {
+    case "$1" in
+        "framework_tests|libraries"*)       echo framework ;;
+        "framework_tests|widgets"*)         echo framework ;;
+        "framework_tests|slow"*)            echo framework ;;
+        "framework_tests|widget_extras"*)   echo framework ;;
+        "framework_tests|misc"*)            echo misc ;;
+        "tool_tests_commands|"*)            echo tool ;;
+        "tool_tests|general|"*)             echo tool ;;
+        *) echo "" ;;
+    esac
+}
 
-launch_shard analyze
-launch_shard framework_tests misc
-launch_shard framework_tests misc2
-launch_shard framework_tests misc3
-launch_shard framework_tests widget_extras
-launch_shard tool_tests_commands
+# --- Bounded-concurrency pool ---
+# Launch shards while running < MAX_CONCURRENT; poll every 5s and refill
+# freed slots from the queue. bash-4.2-safe (no `wait -n`).
 
-# --- Wave 3: Light shards (t=4min) ---
-# Another 2-minute delay, then start the lightest shards that finish
-# in seconds to minutes. By this time the heavy shards are deep into
-# test execution and no longer competing for compilation resources.
-
-sleep 120
-
-echo "[$(date +%H:%M:%S)] Wave 3: Launching light shards"
-
-launch_shard framework_tests slow
-launch_shard tool_tests general
-launch_shard snippets
-launch_shard tool_host_cross_arch_tests
+launched=0
+skipped_selection=0
+for spec in "${SHARD_QUEUE[@]}"; do
+    sel_key="$(shard_key "$spec")"
+    if ! shard_selected "$sel_key"; then
+        echo "[$(date +%H:%M:%S)] SKIP (no changed file matches upstream runIf group: $sel_key): $spec"
+        skipped_selection=$((skipped_selection + 1))
+        continue
+    fi
+    IFS='|' read -r shard subshard extra_env extra_args <<< "$spec"
+    while [ "$(jobs -rp | wc -l)" -ge "$MAX_CONCURRENT" ]; do
+        sleep 5
+    done
+    launch_shard "$shard" "$subshard" "$extra_env" "$extra_args"
+    launched=$((launched + 1))
+done
+[ "$skipped_selection" -gt 0 ] && \
+    echo "[$(date +%H:%M:%S)] Selection: $skipped_selection shard(s) skipped by upstream runIf match, $launched launched"
 
 # --- Wait for all shards ---
 

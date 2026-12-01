@@ -86,9 +86,12 @@ Future<void> frameworkTestsRunner() async {
     if (isOhosCi) {
       final String? libSubshard = Platform.environment['OHOS_LIBRARIES_SUBSHARD'];
       if (libSubshard != null && libSubshard != 'non_material') {
+        // recursive: test/material has subdirectories with tests (e.g.
+        // test/material/cupertino/) — a non-recursive listing silently
+        // drops them from every shard.
         final List<File> materialFiles =
             Directory(path.join(flutterRoot, 'packages', 'flutter', 'test', 'material'))
-                .listSync(followLinks: false)
+                .listSync(recursive: true, followLinks: false)
                 .whereType<File>()
                 .where((File f) => f.path.endsWith('_test.dart'))
                 .toList()
@@ -96,7 +99,9 @@ Future<void> frameworkTestsRunner() async {
         tests = selectIndexOfTotalSubshard<File>(
           materialFiles,
           subshardKey: 'OHOS_LIBRARIES_SUBSHARD',
-        ).map<String>((File f) => path.join('test', 'material', path.basename(f.path))).toList();
+        ).map<String>((File f) {
+          return path.relative(f.path, from: path.join(flutterRoot, 'packages', 'flutter'));
+        }).toList();
       } else if (libSubshard == 'non_material' &&
           Platform.environment['OHOS_NON_MATERIAL_SUBSHARD'] != null) {
         final nonMaterialFiles = <File>[];
