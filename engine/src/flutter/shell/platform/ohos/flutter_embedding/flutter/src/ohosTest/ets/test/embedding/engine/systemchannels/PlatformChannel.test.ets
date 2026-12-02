@@ -653,25 +653,188 @@ export default function platformChannelTest() {
     });
   });
 
+  describe('PlatformChannel.decodeOrientations.requestOrder', () => {
+    const up = DeviceOrientation.PORTRAIT_UP;
+    const down = DeviceOrientation.PORTRAIT_DOWN;
+    const left = DeviceOrientation.LANDSCAPE_LEFT;
+    const right = DeviceOrientation.LANDSCAPE_RIGHT;
+
+    function expectMask(requested: DeviceOrientation[], expected: number): void {
+      const channel = getPlatformChannel();
+      expect(channel.decodeOrientations(requested)).assertEqual(expected);
+    }
+
+    it('keeps portrait when portraitUp is requested before landscapeRight', Level.LEVEL1, () => {
+      expectMask([up, right], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps reverse landscape when landscapeRight is requested before portraitUp', Level.LEVEL1, () => {
+      expectMask([right, up], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('keeps reverse portrait when portraitDown is requested before landscapeRight', Level.LEVEL1, () => {
+      expectMask([down, right], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps reverse landscape when landscapeRight is requested before portraitDown', Level.LEVEL1, () => {
+      expectMask([right, down], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('keeps portrait for portraitUp, portraitDown, then landscapeRight', Level.LEVEL1, () => {
+      expectMask([up, down, right], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps reverse portrait for portraitDown, portraitUp, then landscapeRight', Level.LEVEL1, () => {
+      expectMask([down, up, right], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps reverse landscape for landscapeRight, portraitUp, then portraitDown', Level.LEVEL1, () => {
+      expectMask([right, up, down], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('keeps portrait for portraitUp, landscapeRight, then portraitDown', Level.LEVEL1, () => {
+      expectMask([up, right, down], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps reverse portrait for portraitDown, landscapeRight, then portraitUp', Level.LEVEL1, () => {
+      expectMask([down, right, up], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps reverse landscape for landscapeRight, portraitDown, then portraitUp', Level.LEVEL1, () => {
+      expectMask([right, down, up], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('keeps portrait when portraitUp is requested before landscapeLeft', Level.LEVEL1, () => {
+      expectMask([up, left], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps landscape when landscapeLeft is requested before portraitUp', Level.LEVEL1, () => {
+      expectMask([left, up], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps reverse portrait when portraitDown is requested before landscapeLeft', Level.LEVEL1, () => {
+      expectMask([down, left], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps landscape when landscapeLeft is requested before portraitDown', Level.LEVEL1, () => {
+      expectMask([left, down], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps portrait for portraitUp, portraitDown, then landscapeLeft', Level.LEVEL1, () => {
+      expectMask([up, down, left], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps reverse portrait for portraitDown, portraitUp, then landscapeLeft', Level.LEVEL1, () => {
+      expectMask([down, up, left], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps landscape for landscapeLeft, portraitUp, then portraitDown', Level.LEVEL1, () => {
+      expectMask([left, up, down], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps portrait for portraitUp, landscapeLeft, then portraitDown', Level.LEVEL1, () => {
+      expectMask([up, left, down], window.Orientation.PORTRAIT);
+    });
+
+    it('keeps reverse portrait for portraitDown, landscapeLeft, then portraitUp', Level.LEVEL1, () => {
+      expectMask([down, left, up], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps landscape for landscapeLeft, portraitDown, then portraitUp', Level.LEVEL1, () => {
+      expectMask([left, down, up], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps reverse landscape when landscapeRight leads both landscapes and portraitDown', Level.LEVEL1, () => {
+      expectMask([right, down, left], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('keeps reverse portrait when portraitDown leads both landscapes', Level.LEVEL1, () => {
+      expectMask([down, right, left], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps landscape when landscapeLeft leads both landscapes and portraitDown', Level.LEVEL1, () => {
+      expectMask([left, right, down], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps reverse portrait when portraitDown is followed by landscapeLeft then landscapeRight', Level.LEVEL1, () => {
+      expectMask([down, left, right], window.Orientation.PORTRAIT_INVERTED);
+    });
+
+    it('keeps landscape when landscapeLeft is followed by portraitDown then landscapeRight', Level.LEVEL1, () => {
+      expectMask([left, down, right], window.Orientation.LANDSCAPE);
+    });
+
+    it('keeps reverse landscape when landscapeRight is followed by landscapeLeft then portraitDown', Level.LEVEL1, () => {
+      expectMask([right, left, down], window.Orientation.LANDSCAPE_INVERTED);
+    });
+
+    it('uses unspecified auto rotation when portraitUp leads both landscapes', Level.LEVEL1, () => {
+      expectMask([up, left, right], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses unspecified auto rotation when landscapeLeft leads portraitUp and landscapeRight', Level.LEVEL1, () => {
+      expectMask([left, up, right], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses unspecified auto rotation when landscapeRight leads both other sides', Level.LEVEL1, () => {
+      expectMask([right, left, up], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses unspecified auto rotation for landscapeLeft, landscapeRight, then portraitUp', Level.LEVEL1, () => {
+      expectMask([left, right, up], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses unspecified auto rotation for landscapeRight, portraitUp, then landscapeLeft', Level.LEVEL1, () => {
+      expectMask([right, up, left], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses unspecified auto rotation for portraitUp, landscapeRight, then landscapeLeft', Level.LEVEL1, () => {
+      expectMask([up, right, left], window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+    });
+
+    it('uses portrait auto rotation regardless of portrait order', Level.LEVEL1, () => {
+      expectMask([down, up], window.Orientation.AUTO_ROTATION_PORTRAIT);
+      expectMask([up, down], window.Orientation.AUTO_ROTATION_PORTRAIT);
+    });
+
+    it('uses landscape auto rotation regardless of landscape order', Level.LEVEL1, () => {
+      expectMask([right, left], window.Orientation.AUTO_ROTATION_LANDSCAPE);
+      expectMask([left, right], window.Orientation.AUTO_ROTATION_LANDSCAPE);
+    });
+
+    it('uses restricted auto rotation for every full-mask order', Level.LEVEL1, () => {
+      expectMask([down, left, right, up], window.Orientation.AUTO_ROTATION_RESTRICTED);
+      expectMask([left, right, down, up], window.Orientation.AUTO_ROTATION_RESTRICTED);
+      expectMask([right, up, left, down], window.Orientation.AUTO_ROTATION_RESTRICTED);
+    });
+
+    it('ignores a repeated orientation and still uses the first distinct request', Level.LEVEL1, () => {
+      expectMask([up, up], window.Orientation.PORTRAIT);
+      expectMask([right, right, up], window.Orientation.LANDSCAPE_INVERTED);
+      expectMask([left, left, down], window.Orientation.LANDSCAPE);
+      expectMask([down, down, left, right], window.Orientation.PORTRAIT_INVERTED);
+    });
+  });
+
   describe('PlatformChannel.decodeOrientations.completeMasks', () => {
     it('decodes empty and combined orientation masks', Level.LEVEL1, () => {
       const channel = getPlatformChannel();
       expect(channel.decodeOrientations(new Array<string>())).assertEqual(window.Orientation.UNSPECIFIED);
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT
-      ])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
+      ])).assertEqual(window.Orientation.PORTRAIT);
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_UP, DeviceOrientation.PORTRAIT_DOWN
       ])).assertEqual(window.Orientation.AUTO_ROTATION_PORTRAIT);
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_RIGHT
-      ])).assertEqual(window.Orientation.LANDSCAPE);
+      ])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
       expect(channel.decodeOrientations([
         DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.LANDSCAPE_LEFT
       ])).assertEqual(window.Orientation.AUTO_ROTATION_LANDSCAPE);
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.LANDSCAPE_LEFT
-      ])).assertEqual(window.Orientation.LOCKED);
+      ])).assertEqual(window.Orientation.AUTO_ROTATION_UNSPECIFIED);
     });
 
     it('uses the first requested orientation for multi-orientation masks', Level.LEVEL1, () => {
