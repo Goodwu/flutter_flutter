@@ -7,7 +7,6 @@
 import { describe, it, expect, Level } from '@ohos/hypium';
 import Any from '../../../../../../main/ets/plugin/common/Any';
 import window from '@ohos.window';
-import bundleManager from '@ohos.bundle.bundleManager';
 import { resourceManager } from '@kit.LocalizationKit';
 import FlutterNapi from '../../../../../../main/ets/embedding/engine/FlutterNapi';
 import DartExecutor from '../../../../../../main/ets/embedding/engine/dart/DartExecutor';
@@ -679,16 +678,16 @@ export default function platformChannelTest() {
       const channel = getPlatformChannel();
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_UP, DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
-      ])).assertEqual(bundleManager.DisplayOrientation.PORTRAIT);
+      ])).assertEqual(window.Orientation.PORTRAIT);
       expect(channel.decodeOrientations([
         DeviceOrientation.LANDSCAPE_RIGHT, DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
-      ])).assertEqual(bundleManager.DisplayOrientation.LANDSCAPE_INVERTED);
+      ])).assertEqual(window.Orientation.LANDSCAPE_INVERTED);
       expect(channel.decodeOrientations([
         DeviceOrientation.PORTRAIT_DOWN, DeviceOrientation.LANDSCAPE_LEFT
-      ])).assertEqual(bundleManager.DisplayOrientation.PORTRAIT_INVERTED);
+      ])).assertEqual(window.Orientation.PORTRAIT_INVERTED);
       expect(channel.decodeOrientations([
         DeviceOrientation.LANDSCAPE_LEFT, DeviceOrientation.PORTRAIT_DOWN
-      ])).assertEqual(bundleManager.DisplayOrientation.LANDSCAPE);
+      ])).assertEqual(window.Orientation.LANDSCAPE);
     });
 
     it('decodes the full orientation mask as auto rotation restricted', Level.LEVEL1, () => {
