@@ -16,7 +16,6 @@ import JSONMethodCodec from '../../../../../../main/ets/plugin/common/JSONMethod
 import { DartMessenger } from '../../../../../../main/ets/embedding/engine/dart/DartMessenger';
 import { IncomingMethodCallHandler } from '../../../../../../main/ets/plugin/common/MethodChannel';
 import { BinaryReply } from '../../../../../../main/ets/plugin/common/BinaryMessenger';
-import window from '@ohos.window';
 import PlatformChannel, {
   AppSwitcherDescription,
   Brightness,
