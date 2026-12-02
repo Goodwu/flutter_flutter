@@ -213,10 +213,7 @@ class _RelatedRouteHost {
     _name = relatedName;
     relatedEntry.didAdd(navigator: _policy._navigator, isNewFirst: false);
     generated.changedInternalState();
-    assert(() {
-      debugPrint('SplitView: related host install $relatedName');
-      return true;
-    }());
+    assert(splitViewDebug(() => 'RelatedPage.Created route=$relatedName'));
   }
 
   /// Completes the related route's result and disposes its entry without
@@ -226,10 +223,8 @@ class _RelatedRouteHost {
     if (relatedEntry == null) {
       return;
     }
-    assert(() {
-      debugPrint('SplitView: related host dispose $_name immediate=$immediate');
-      return true;
-    }());
+    final label = 'RelatedPage.Disposed route=$_name immediate=$immediate';
+    assert(splitViewDebug(() => label));
     entry = null;
     _homePageEntry = null;
     _name = null;
@@ -294,8 +289,31 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
   FocusScopeNode? _popupPreviousFocusScope;
 
   bool _isSplitViewActive = false;
-  bool _splitViewVisible = false;
+  bool _splitViewVisibleValue = false;
   bool _homePageReady = false;
+
+  /// Whether both panes are currently on screen.
+  ///
+  /// Written through a setter so every transition records the three switch
+  /// factors (`_isSplitViewActive`, force-fullscreen, forced landscape) in the
+  /// `State.visibleChanged` trace. Those three inputs are not otherwise
+  /// observable at the moment the layout collapses or expands.
+  bool get _splitViewVisible => _splitViewVisibleValue;
+  set _splitViewVisible(bool value) {
+    if (_splitViewVisibleValue == value) {
+      return;
+    }
+    final bool previous = _splitViewVisibleValue;
+    _splitViewVisibleValue = value;
+    final manager = SplitViewManager();
+    final label =
+        'State.visibleChanged $previous→$value '
+        'active=$_isSplitViewActive '
+        'forceFs=${manager.isForceFullscreen} '
+        'forcedLand=${manager.isForcedLandscape}';
+    assert(splitViewDebug(() => label));
+    splitViewTrace(label);
+  }
 
   /// The current window form, which selects its own saved divider position.
   _SplitViewForm _form = _SplitViewForm.none;
@@ -323,6 +341,55 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
   Route<dynamic>? _visibleLeftRoute;
 
   Route<dynamic>? _visibleRightRoute;
+
+  /// The pane assignment reported by the most recent `Routes.assigned`
+  /// trace, used to suppress duplicate traces.
+  Route<dynamic>? _tracedLeftRoute;
+
+  Route<dynamic>? _tracedRightRoute;
+
+  /// Returns a short label for [route], falling back to `runtimeType` when the
+  /// route has no name.
+  ///
+  /// Deliberately excludes `hashCode` to match Flutter SDK practice (for
+  /// example `RenderObject.layout` traces `'$runtimeType'`), since instance
+  /// hashes would leak memory layout into the trace channel.
+  static String _routeLabel(Route<dynamic>? route) {
+    if (route == null) {
+      return 'null';
+    }
+    final String? name = route.settings.name;
+    if (name != null && name.isNotEmpty) {
+      return name;
+    }
+    return route.runtimeType.toString();
+  }
+
+  /// Emits one `Routes.assigned` trace when the visible pane assignment
+  /// differs from the last one reported.
+  ///
+  /// Called from [refreshVisibleRoutes], the single choke point where
+  /// [_visibleLeftRoute] and [_visibleRightRoute] change. This method only
+  /// compares the pane fields against the last reported assignment: two empty
+  /// panes are the collapsed state, which `State.visibleChanged` already
+  /// reports, so that pair is recorded silently. Clearing the record here also
+  /// makes re-entering split view report the restored assignment.
+  void _traceVisibleRoutesIfChanged() {
+    final Route<dynamic>? left = _visibleLeftRoute;
+    final Route<dynamic>? right = _visibleRightRoute;
+    if (identical(left, _tracedLeftRoute) && identical(right, _tracedRightRoute)) {
+      return;
+    }
+    _tracedLeftRoute = left;
+    _tracedRightRoute = right;
+    if (left == null && right == null) {
+      return;
+    }
+    final label =
+        'Routes.assigned leftTop=${_SplitViewNavigatorPolicy._routeLabel(left)} rightTop=${_SplitViewNavigatorPolicy._routeLabel(right)}';
+    assert(splitViewDebug(() => label));
+    splitViewTrace(label);
+  }
 
   /// Whether overlay rearrangement waits until [_endHistoryFlush].
   bool _deferOverlay = false;
@@ -514,7 +581,6 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
   void rearrangeSplitOverlays() {
     assert(!_conveyor.running);
     final _SplitPaneEntries split = _splitOverlayEntries();
-    _debugLogOccupancy(split);
     _syncRightPlaceholder(split);
     _rearrangeMoving(_navigator.overlay, split.left);
     _rearrangeMoving(_rightOverlay, split.right);
@@ -590,54 +656,6 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
     }
   }
 
-  /// Debug occupancy of pane overlays: history, related, placeholder, or
-  /// mirrorBarrier. Consecutive duplicate labels from a route's barrier and
-  /// page entries are collapsed.
-  void _debugLogOccupancy(_SplitPaneEntries split) {
-    assert(() {
-      debugPrint(
-        'SplitView: occupancy '
-        'left=[${_debugOccupantSummary(split.left)}] '
-        'right=[${_debugOccupantSummary(split.right)}] '
-        'keepAlive=[${_debugOccupantSummary(split.leftBase)}]',
-      );
-      return true;
-    }());
-  }
-
-  String _debugOccupantSummary(List<OverlayEntry> entries) {
-    final labels = <String>[];
-    for (final entry in entries) {
-      final String label = _debugOccupantLabel(entry);
-      if (labels.isEmpty || labels.last != label) {
-        labels.add(label);
-      }
-    }
-    return labels.join(',');
-  }
-
-  String _debugOccupantLabel(OverlayEntry entry) {
-    if (identical(entry, _rightPlaceholderEntry)) {
-      return 'placeholder';
-    }
-    for (final _MirrorBarrierInfo info in _mirrorBarrierRoutes.values) {
-      if (identical(entry, info.mirrorBarrier)) {
-        return 'mirrorBarrier';
-      }
-    }
-    final _RouteEntry? relatedEntry = _related.entry;
-    if (relatedEntry != null && relatedEntry.route.overlayEntries.contains(entry)) {
-      return 'related:${_related._name ?? relatedEntry.route.settings.name}';
-    }
-    for (final _RouteEntry historyEntry in _navigator._history) {
-      if (historyEntry.route.overlayEntries.contains(entry)) {
-        final String name = historyEntry.route.settings.name ?? 'unnamed';
-        return historyEntry.route is PopupRoute ? 'popup:$name' : 'history:$name';
-      }
-    }
-    return 'unknown';
-  }
-
   /// Removes the barrier mirrored into the pane opposite the popup, if any.
   void disposeMirrorBarrierFor(_RouteEntry entry) {
     if (entry.route is PopupRoute && _mirrorBarrierRoutes.containsKey(entry.route)) {
@@ -649,6 +667,11 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
       if (mirrorInfo.mirrorBarrier.isInserted) {
         mirrorInfo.mirrorBarrier.remove();
       }
+      final label =
+          'Popup.barrierDisposed route=${_SplitViewNavigatorPolicy._routeLabel(entry.route)} '
+          'remaining=${_mirrorBarrierRoutes.length}';
+      assert(splitViewDebug(() => label));
+      splitViewTrace(label);
     }
   }
 
@@ -906,9 +929,7 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
     final bool isForcedLandscape =
         SplitViewManager().isForcedLandscape && config.supportLandscapeFullscreen;
     final bool newVisible = !isForceFullscreen && !isForcedLandscape && _isSplitViewActive;
-    if (_splitViewVisible != newVisible) {
-      _splitViewVisible = newVisible;
-    }
+    _splitViewVisible = newVisible;
   }
 
   /// Refreshes the home entry's availability, left-pane associations, and
@@ -970,6 +991,9 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
   void didChangeMetrics() {
     final _SplitViewForm previousForm = _form;
     _updateSplitViewActive();
+    if (previousForm != _form) {
+      assert(splitViewDebug(() => 'Form.Changed ${previousForm.name}→${_form.name}'));
+    }
     // Rebuild when wide/square form changes, and when a collapsed pane
     // still needs View.of updates under drawableRectHook.
     if ((SplitViewConfig().drawableRectHook && !_splitViewVisible) || previousForm != _form) {
@@ -1194,11 +1218,18 @@ abstract class _SplitViewNavigatorPolicy with WidgetsBindingObserver {
         _popupPreviousFocusScope = FocusManager.instance.primaryFocus?.nearestScope;
       }
       _mirrorBarrierRoutes[popupRoute] = _MirrorBarrierInfo(mirrorBarrier: mirrorBarrier);
+      final label =
+          'Popup.barrierPlaced route=${_SplitViewNavigatorPolicy._routeLabel(popupRoute)} '
+          'side=${popupOnLeft ? 'LEFT' : 'RIGHT'} '
+          'total=${_mirrorBarrierRoutes.length}';
+      assert(splitViewDebug(() => label));
+      splitViewTrace(label);
     }
 
-    // Use the current popupOnLeft parameter to determine barrier placement,
-    // rather than a cached value, since popupOnLeft may change dynamically
-    // (e.g., when rightHasDetail changes during the popup's lifetime).
+    // Place the barrier in the pane opposite the popup. The side is derived
+    // from the current popupOnLeft rather than a value captured at creation
+    // time, since popupOnLeft may change dynamically (e.g., when rightHasDetail
+    // changes during the popup's lifetime).
     final _MirrorBarrierInfo mirrorInfo = _mirrorBarrierRoutes[popupRoute]!;
     if (popupOnLeft) {
       right.add(mirrorInfo.mirrorBarrier);
@@ -1407,6 +1438,16 @@ class _NavigationSplitViewPolicy extends _SplitViewNavigatorPolicy {
     }
     _clearStackAbovePin(fromEntry, replacing: viaReplacement);
     _pagePairAnchor = fromEntry;
+    final _RouteEntry anchor = fromEntry;
+    assert(
+      splitViewDebug(
+        () =>
+            'Push.RulesApplied mode=navigation '
+            'rule=pagePair from=${_SplitViewNavigatorPolicy._routeLabel(anchor.route)} '
+            'to=${_SplitViewNavigatorPolicy._routeLabel(entry.route)} '
+            'viaReplacement=$viaReplacement',
+      ),
+    );
   }
 
   @override
@@ -1626,6 +1667,14 @@ class _ShoppingSplitViewPolicy extends _SplitViewNavigatorPolicy {
     final _RouteEntry? visibleLeft = _shoppingLeftPane(snap);
     if (visibleLeft != null) {
       _leftPaneByRightPane[entry] = visibleLeft;
+      assert(
+        splitViewDebug(
+          () =>
+              'Shopping.FreezeRecorded '
+              'right=${_SplitViewNavigatorPolicy._routeLabel(entry.route)} '
+              'left=${_SplitViewNavigatorPolicy._routeLabel(visibleLeft.route)}',
+        ),
+      );
     }
   }
 
@@ -1647,6 +1696,15 @@ class _ShoppingSplitViewPolicy extends _SplitViewNavigatorPolicy {
       // A push from the left pane clears routes above its anchor.
       if (basePages.length >= 2) {
         _clearStackAbovePin(visibleLeft, replacing: viaReplacement);
+        assert(
+          splitViewDebug(
+            () =>
+                'Push.RulesApplied mode=shopping '
+                'rule=hitLeft route=${_SplitViewNavigatorPolicy._routeLabel(entry.route)} '
+                'left=${_SplitViewNavigatorPolicy._routeLabel(visibleLeft.route)} '
+                'viaReplacement=$viaReplacement',
+          ),
+        );
       }
       return;
     }
@@ -2225,9 +2283,6 @@ extension _SplitViewPolicyLayout on _SplitViewNavigatorPolicy {
     final bool needsInitialEntries =
         _navigator.overlay == null || _rightOverlay == null || _leftBaseOverlay == null;
     final _SplitPaneEntries? initialEntries = needsInitialEntries ? _splitOverlayEntries() : null;
-    if (initialEntries != null) {
-      _debugLogOccupancy(initialEntries);
-    }
 
     final bool rightShowsPlaceholder =
         _rightShowsPlaceholder &&
@@ -3109,12 +3164,14 @@ extension _SplitViewPolicyConveyor on _SplitViewNavigatorPolicy {
       // Pane assignments are only published while both panes are visible.
       _visibleLeftRoute = null;
       _visibleRightRoute = null;
+      _traceVisibleRoutesIfChanged();
       _publishVisibleRoutesAfterNavigation();
       return;
     }
     final ({Route<dynamic>? left, Route<dynamic>? right}) next = _targetVisibleRoutes();
     _visibleLeftRoute = next.left;
     _visibleRightRoute = next.right;
+    _traceVisibleRoutesIfChanged();
     _publishVisibleRoutesAfterNavigation();
     _syncPaneFocusTraversal();
   }
@@ -3212,7 +3269,7 @@ extension _SplitViewPolicyConveyor on _SplitViewNavigatorPolicy {
 
     final ({Rect left, Rect right})? panes = _measureConveyorPaneRects();
     if (panes == null) {
-      debugPrint('SplitView: conveyor skipped, pane rect unavailable');
+      assert(splitViewDebug(() => 'Conveyor.Skipped reason=panesNotLaidOut'));
       rearrangeSplitOverlays();
       return;
     }
@@ -3240,6 +3297,16 @@ extension _SplitViewPolicyConveyor on _SplitViewNavigatorPolicy {
       ...oldRightEntries,
       ...incomingEntries,
     ]);
+    assert(
+      splitViewDebug(
+        () =>
+            'Conveyor.Started forward=$isForward '
+            'oldLeft=${_SplitViewNavigatorPolicy._routeLabel(oldLeft)} '
+            'oldRight=${_SplitViewNavigatorPolicy._routeLabel(flyingOldRight)} '
+            'newLeft=${_SplitViewNavigatorPolicy._routeLabel(_visibleLeftRoute)} '
+            'newRight=${_SplitViewNavigatorPolicy._routeLabel(_visibleRightRoute)}',
+      ),
+    );
     _conveyor.begin(oldLeft: oldLeftEntries, oldRight: oldRightEntries, incoming: incomingEntries);
 
     final AnimationController controller = _conveyor.ensureController(
@@ -3285,5 +3352,13 @@ extension _SplitViewPolicyConveyor on _SplitViewNavigatorPolicy {
     _conveyor.complete();
     rearrangeSplitOverlays();
     _rebuildForSplitView();
+    assert(
+      splitViewDebug(
+        () =>
+            'Conveyor.Completed '
+            'leftTop=${_SplitViewNavigatorPolicy._routeLabel(_visibleLeftRoute)} '
+            'rightTop=${_SplitViewNavigatorPolicy._routeLabel(_visibleRightRoute)}',
+      ),
+    );
   }
 }
