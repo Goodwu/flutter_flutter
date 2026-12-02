@@ -38,6 +38,7 @@ import 'page_storage.dart';
 import 'primary_scroll_controller.dart';
 import 'restoration.dart';
 import 'scroll_controller.dart';
+import 'split_view_manager.dart';
 import 'transitions.dart';
 
 // Examples can assume:
@@ -1275,16 +1276,17 @@ class _ModalScopeState<T> extends State<_ModalScope<T>> {
   // and route.offstage.
   void _routeSetState(VoidCallback fn) {
     if (widget.route.isCurrent && !_shouldIgnoreFocusRequest && _shouldRequestFocus) {
-      // In split-view mode, redirect focus to the pre-popup location captured
-      // when the outermost popup was pushed. Only redirect when this route is
-      // NOT itself a PopupRoute (popup-to-popup transitions use default focus).
-      if (widget.route is! PopupRoute) {
-        final FocusScopeNode? popupPreviousScope = widget.route.navigator
-            ?.getPopupPreviousFocusScope();
-        if (popupPreviousScope != null) {
-          popupPreviousScope.requestFocus();
-          setState(fn);
-          return;
+      if (SplitViewManager().isSplitViewEnabled) {
+        // Redirect focus to the pre-popup location captured when the outermost
+        // popup was pushed. Popup-to-popup transitions use default focus.
+        if (widget.route is! PopupRoute) {
+          final FocusScopeNode? popupPreviousScope = widget.route.navigator
+              ?.getPopupPreviousFocusScope();
+          if (popupPreviousScope != null) {
+            popupPreviousScope.requestFocus();
+            setState(fn);
+            return;
+          }
         }
       }
       widget.route.navigator!.focusNode.enclosingScope?.setFirstFocus(focusScopeNode);
@@ -1294,8 +1296,11 @@ class _ModalScopeState<T> extends State<_ModalScope<T>> {
 
   @override
   Widget build(BuildContext context) {
-    // Only top most route can participate in focus traversal.
-    focusScopeNode.skipTraversal = !widget.route.isCurrent;
+    if (SplitViewManager().isSplitViewEnabled) {
+      focusScopeNode.skipTraversal = widget.route._shouldSkipSplitViewFocusTraversal;
+    } else {
+      focusScopeNode.skipTraversal = !widget.route.isCurrent;
+    }
     return AnimatedBuilder(
       animation: widget.route.restorationScopeId,
       builder: (BuildContext context, Widget? child) {
@@ -1806,6 +1811,17 @@ abstract class ModalRoute<T> extends TransitionRoute<T> with LocalHistoryRoute<T
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (SplitViewManager().isSplitViewEnabled) {
+      // Do not animate these routes as if one were covering the other in a
+      // single pane. PopupRoute keeps buildTransitions: CupertinoModalPopup
+      // puts Align.bottomCenter there, which is layout, not a cover animation.
+      final NavigatorState? navigatorState = navigator;
+      if (navigatorState != null &&
+          this is! PopupRoute &&
+          navigatorSuppressesSplitTransition(navigatorState, this)) {
+        return child;
+      }
+    }
     if (receivedTransition == null || secondaryAnimation.isDismissed) {
       return buildTransitions(context, animation, secondaryAnimation, child);
     }
@@ -2369,6 +2385,29 @@ abstract class ModalRoute<T> extends TransitionRoute<T> with LocalHistoryRoute<T
     super.didPopNext(nextRoute);
     changedInternalState();
     _maybeDispatchNavigationNotification();
+  }
+
+  /// Whether focus traversal skips this route's [FocusScope] in split view.
+  ///
+  /// Only called when the navigator has a split-view policy. Hidden routes and
+  /// panes covered by a popup are skipped. The current popup remains eligible.
+  bool get _shouldSkipSplitViewFocusTraversal {
+    if (!splitViewRouteIsShown(this)) {
+      return true;
+    }
+    if (this is PopupRoute) {
+      return false;
+    }
+    return navigatorSplitViewPopupCoversPanes(navigator!);
+  }
+
+  /// Updates the mounted focus scope for the current split-view layout.
+  ///
+  /// A popup can change traversal eligibility without changing [Route.isCurrent]
+  /// on the route in the opposite pane. Update its scope without a rebuild.
+  @internal
+  void applySplitViewSkipTraversal() {
+    _scopeKey.currentState?.focusScopeNode.skipTraversal = _shouldSkipSplitViewFocusTraversal;
   }
 
   @override

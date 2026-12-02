@@ -55,6 +55,128 @@ void main() {
     expect(viewMaybeOf, isA<FlutterView>());
   });
 
+  testWidgets('View.wrapScope overrides the view reported to descendants', (
+    WidgetTester tester,
+  ) async {
+    final scoped = FakeView(tester.view);
+    FlutterView? outside;
+    FlutterView? inside;
+
+    await tester.pumpWidget(
+      Builder(
+        builder: (BuildContext context) {
+          outside = View.of(context);
+          return View.wrapScope(
+            view: scoped,
+            child: Builder(
+              builder: (BuildContext context) {
+                inside = View.of(context);
+                return const SizedBox();
+              },
+            ),
+          );
+        },
+      ),
+    );
+
+    expect(outside, tester.view);
+    expect(inside, scoped);
+  });
+
+  testWidgets('View.wrapScope reaches View.maybeOf and leaves the surrounding tree alone', (
+    WidgetTester tester,
+  ) async {
+    final scoped = FakeView(tester.view);
+    FlutterView? around;
+    FlutterView? inside;
+
+    await tester.pumpWidget(
+      Builder(
+        builder: (BuildContext context) {
+          around = View.maybeOf(context);
+          return View.wrapScope(
+            view: scoped,
+            child: Builder(
+              builder: (BuildContext context) {
+                inside = View.maybeOf(context);
+                return const SizedBox();
+              },
+            ),
+          );
+        },
+      ),
+    );
+
+    expect(around, tester.view);
+    expect(inside, scoped);
+  });
+
+  testWidgets('the innermost View.wrapScope wins', (WidgetTester tester) async {
+    final outerView = FakeView(tester.view);
+    final innerView = FakeView(tester.view);
+    FlutterView? outer;
+    FlutterView? inner;
+
+    await tester.pumpWidget(
+      View.wrapScope(
+        view: outerView,
+        child: Builder(
+          builder: (BuildContext context) {
+            outer = View.of(context);
+            return View.wrapScope(
+              view: innerView,
+              child: Builder(
+                builder: (BuildContext context) {
+                  inner = View.of(context);
+                  return const SizedBox();
+                },
+              ),
+            );
+          },
+        ),
+      ),
+    );
+
+    expect(outer, outerView);
+    expect(inner, innerView);
+  });
+
+  testWidgets('a widget that depends on View rebuilds when the scoped view is replaced', (
+    WidgetTester tester,
+  ) async {
+    // A pane reports its own width as the view; widening the pane replaces it.
+    FlutterView pane = FakeView(tester.view);
+    final FlutterView widened = FakeView(tester.view);
+    late StateSetter rebuild;
+    var builds = 0;
+    FlutterView? seen;
+
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (BuildContext context, StateSetter setState) {
+          rebuild = setState;
+          return View.wrapScope(
+            view: pane,
+            child: Builder(
+              builder: (BuildContext context) {
+                builds++;
+                seen = View.of(context);
+                return const SizedBox();
+              },
+            ),
+          );
+        },
+      ),
+    );
+    expect(builds, 1);
+    expect(seen, pane);
+
+    rebuild(() => pane = widened);
+    await tester.pump();
+    expect(builds, 2);
+    expect(seen, widened);
+  });
+
   testWidgets('cannot find View behind a LookupBoundary', (WidgetTester tester) async {
     await tester.pumpWidget(LookupBoundary(child: Container()));
 

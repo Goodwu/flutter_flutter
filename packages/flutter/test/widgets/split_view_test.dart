@@ -4,6 +4,8 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/src/services/orientation_change_notifier.dart';
+import 'package:flutter/src/services/split_view_config_loader.dart';
 import 'package:flutter/src/widgets/split_view_config.dart';
 import 'package:flutter/src/widgets/split_view_manager.dart';
 import 'package:flutter/widgets.dart';
@@ -138,6 +140,16 @@ void main() {
       expect(config.fullScreenPages, isEmpty);
       expect(config.enableReducedContainerSize, isTrue);
       expect(config.supportLandscapeFullscreen, isTrue);
+      expect(config.isShoppingMode, isFalse);
+      expect(config.relatedPage, isNull);
+      expect(config.disablePlaceholder, isFalse);
+      expect(config.disableDivider, isFalse);
+      expect(config.drawableRectHook, isFalse);
+      expect(config.enableInSplitScreen, isFalse);
+      expect(config.isDraggableFor(square: false), isFalse);
+      expect(config.isDraggableFor(square: true), isFalse);
+      expect(config.isTransPageName('/x'), isFalse);
+      expect(config.matchesPagePair('/a', '/b'), isFalse);
     });
 
     test('setters update values correctly', () {
@@ -194,6 +206,12 @@ void main() {
       expect(config.fullScreenPages, isEmpty);
       expect(config.enableReducedContainerSize, isTrue);
       expect(config.supportLandscapeFullscreen, isTrue);
+      expect(config.isShoppingMode, isFalse);
+      expect(config.relatedPage, isNull);
+      expect(config.disablePlaceholder, isFalse);
+      expect(config.disableDivider, isFalse);
+      expect(config.drawableRectHook, isFalse);
+      expect(config.enableInSplitScreen, isFalse);
     });
   });
 
@@ -205,6 +223,7 @@ void main() {
       // reset() intentionally does NOT clear realHomePage (it is set by the
       // app layer), so clear it explicitly for test isolation.
       SplitViewManager().setRealHomePage(null);
+      SplitViewManager().setWindowStatus(false);
     });
 
     test('defaults are all false', () {
@@ -212,6 +231,7 @@ void main() {
       expect(manager.isSplitViewActive, isFalse);
       expect(manager.isForceFullscreen, isFalse);
       expect(manager.isForcedLandscape, isFalse);
+      expect(manager.isSystemSplitScreen, isFalse);
       expect(manager.realHomePage, isNull);
     });
 
@@ -256,6 +276,25 @@ void main() {
       expect(manager.isForcedLandscape, isTrue);
     });
 
+    test('setWindowStatus notifies listeners only when the value changes', () {
+      final manager = SplitViewManager();
+      var notified = 0;
+      void listener() => notified++;
+      manager.addListener(listener);
+      addTearDown(() => manager.removeListener(listener));
+
+      manager.setWindowStatus(false);
+      expect(notified, 0);
+      manager.setWindowStatus(true);
+      expect(notified, 1);
+      expect(manager.isSystemSplitScreen, isTrue);
+      manager.setWindowStatus(true);
+      expect(notified, 1);
+      manager.setWindowStatus(false);
+      expect(notified, 2);
+      expect(manager.isSystemSplitScreen, isFalse);
+    });
+
     test('setRealHomePage updates value', () {
       final manager = SplitViewManager();
       manager.setRealHomePage('/home');
@@ -268,6 +307,7 @@ void main() {
       manager.setSplitViewActive(true);
       manager.setForceFullscreen(true);
       manager.setLandscapeFullscreen(true);
+      manager.setWindowStatus(true);
 
       manager.reset();
       expect(manager.isSplitViewActive, isFalse);
@@ -275,6 +315,8 @@ void main() {
       expect(manager.isForcedLandscape, isFalse);
       // realHomePage is NOT reset by reset() — it's determined by app layer.
       expect(manager.realHomePage, '/home');
+      // Native window status is independent of navigator reset.
+      expect(manager.isSystemSplitScreen, isTrue);
     });
 
     test('initDefaultPlaceholderBuilder creates a builder', () {
@@ -296,13 +338,13 @@ void main() {
       addTearDown(_resetSplitViewSingletons);
 
       _configureSplitView();
-      expect(SplitViewNavigatorPolicy.isSplitViewEnabled, isTrue);
+      expect(SplitViewConfig().isEnabled, isTrue);
 
       _configureSplitView(enableWideWindowSplit: false);
-      expect(SplitViewNavigatorPolicy.isSplitViewEnabled, isFalse);
+      expect(SplitViewConfig().isEnabled, isFalse);
 
       _configureSplitView(enableSquareWindowSplit: true);
-      expect(SplitViewNavigatorPolicy.isSplitViewEnabled, isTrue);
+      expect(SplitViewConfig().isEnabled, isTrue);
     });
 
     testWidgets('split view activates on wide screen', (WidgetTester tester) async {
@@ -805,6 +847,44 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.ohos),
     );
+
+    testWidgets(
+      'splash and login stay on the left until home has been the current route',
+      (WidgetTester tester) async {
+        _setupSplitViewEnvironment(tester, homePage: '/');
+
+        await tester.pumpWidget(
+          _buildSplitViewApp(
+            initialRoute: '/splash',
+            routes: <String, WidgetBuilder>{
+              '/': (BuildContext context) => _buildPage('Home'),
+              '/splash': (BuildContext context) => _buildPage('Splash'),
+              '/login': (BuildContext context) => _buildPage('Login'),
+              '/detail': (BuildContext context) => _buildPage('Detail'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(find.text('Page Splash')).dx, closeTo(300, 2));
+
+        final BuildContext splashContext = tester.element(find.text('Page Splash'));
+        Navigator.pushReplacementNamed(splashContext, '/login');
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(find.text('Page Login')).dx, closeTo(300, 2));
+
+        final BuildContext loginContext = tester.element(find.text('Page Login'));
+        Navigator.pushNamedAndRemoveUntil(loginContext, '/', (Route<dynamic> route) => false);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(find.text('Page Home')).dx, closeTo(300, 2));
+
+        final BuildContext homeContext = tester.element(find.text('Page Home'));
+        Navigator.pushNamed(homeContext, '/detail');
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(find.text('Page Home')).dx, closeTo(300, 2));
+        expect(tester.getCenter(find.text('Page Detail')).dx, closeTo(900, 2));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+    );
   });
 
   // ─── SplitViewConfigLoader tests ────────────────────────────────────────
@@ -945,6 +1025,75 @@ void main() {
       expect(SplitViewConfig().homePage, isNull);
       expect(SplitViewConfig().fullScreenPages, isEmpty);
     });
+
+    testWidgets('the app entering and leaving system split-screen updates the window status only', (
+      WidgetTester tester,
+    ) async {
+      addTearDown(() => SplitViewManager().setWindowStatus(false));
+      SplitViewConfigLoader().setupSystemChannel();
+      Future<void> send(String json) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/split_view_config_system',
+        const StringCodec().encodeMessage(json),
+        (ByteData? _) {},
+      );
+      await send('{"splitOptions":{"homePage":"/home","enableWideWindowSplit":true}}');
+      expect(SplitViewManager().isSystemSplitScreen, isFalse);
+
+      // The user drags the app into a system split-screen.
+      await send('{"windowStatus":{"isSystemSplitScreen":true}}');
+      expect(SplitViewManager().isSystemSplitScreen, isTrue);
+      expect(SplitViewConfigLoader().getRawConfig(), isNull);
+      // The window status is not configuration.
+      expect(SplitViewConfig().homePage, '/home');
+      expect(SplitViewConfig().enableWideWindowSplit, isTrue);
+
+      // And leaves it again.
+      await send('{"windowStatus":{"isSystemSplitScreen":false}}');
+      expect(SplitViewManager().isSystemSplitScreen, isFalse);
+      expect(SplitViewConfig().homePage, '/home');
+    });
+
+    testWidgets('an unusable window status is skipped and is not read as configuration', (
+      WidgetTester tester,
+    ) async {
+      addTearDown(() => SplitViewManager().setWindowStatus(false));
+      SplitViewConfigLoader().setupSystemChannel();
+      Future<void> send(String json) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/split_view_config_system',
+        const StringCodec().encodeMessage(json),
+        (ByteData? _) {},
+      );
+      await send('{"splitOptions":{"homePage":"/home","enableWideWindowSplit":true}}');
+
+      for (final status in <String>[
+        '{"windowStatus":{}}',
+        '{"windowStatus":{"isSystemSplitScreen":"yes"}}',
+        '{"windowStatus":true}',
+      ]) {
+        await send(status);
+        expect(SplitViewManager().isSystemSplitScreen, isFalse, reason: status);
+        expect(SplitViewConfigLoader().getRawConfig(), isNull, reason: status);
+        expect(SplitViewConfig().homePage, '/home', reason: status);
+        expect(SplitViewConfig().enableWideWindowSplit, isTrue, reason: status);
+      }
+    });
+
+    testWidgets('a message with a windowStatus key and other keys is still configuration', (
+      WidgetTester tester,
+    ) async {
+      addTearDown(() => SplitViewManager().setWindowStatus(false));
+      SplitViewConfigLoader().setupSystemChannel();
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/split_view_config_system',
+        const StringCodec().encodeMessage(
+          '{"windowStatus":{"isSystemSplitScreen":true},"splitOptions":{"homePage":"/shop"}}',
+        ),
+        (ByteData? _) {},
+      );
+
+      expect(SplitViewConfig().homePage, '/shop');
+      expect(SplitViewManager().isSystemSplitScreen, isFalse);
+    });
   });
 
   // ─── OrientationChangeNotifier tests ───────────────────────────────────
@@ -982,90 +1131,5 @@ void main() {
       notifier.notifyLandscapeChange(false);
       expect(notified, isFalse);
     });
-  });
-
-  // ─── MediaQueryData.enableSplitView tests ──────────────────────────────
-
-  group('MediaQueryData.enableSplitView', () {
-    testWidgets(
-      'size is halved when enableSplitView is true on ohos',
-      (WidgetTester tester) async {
-        const originalSize = Size(800, 600);
-        await tester.pumpWidget(
-          MediaQuery(
-            data: const MediaQueryData(size: originalSize, enableSplitView: true),
-            child: Builder(
-              builder: (BuildContext context) {
-                final MediaQueryData mediaQuery = MediaQuery.of(context);
-                return Container(
-                  key: Key('size-${mediaQuery.size.width}-${mediaQuery.size.height}'),
-                );
-              },
-            ),
-          ),
-        );
-
-        // Width should be halved: 800/2 = 400, height stays 600.
-        expect(
-          (tester.widget<Container>(find.byType(Container)).key! as ValueKey<String>).value,
-          'size-400.0-600.0',
-        );
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
-    );
-
-    testWidgets(
-      'size is NOT halved when enableSplitView is false',
-      (WidgetTester tester) async {
-        const originalSize = Size(800, 600);
-        await tester.pumpWidget(
-          MediaQuery(
-            data: const MediaQueryData(size: originalSize),
-            child: Builder(
-              builder: (BuildContext context) {
-                final MediaQueryData mediaQuery = MediaQuery.of(context);
-                return Container(
-                  key: Key('size-${mediaQuery.size.width}-${mediaQuery.size.height}'),
-                );
-              },
-            ),
-          ),
-        );
-
-        // Size should be original.
-        expect(
-          (tester.widget<Container>(find.byType(Container)).key! as ValueKey<String>).value,
-          'size-800.0-600.0',
-        );
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
-    );
-
-    testWidgets(
-      'size is NOT halved on non-ohos platform even with enableSplitView',
-      (WidgetTester tester) async {
-        const originalSize = Size(800, 600);
-        await tester.pumpWidget(
-          MediaQuery(
-            data: const MediaQueryData(size: originalSize, enableSplitView: true),
-            child: Builder(
-              builder: (BuildContext context) {
-                final MediaQueryData mediaQuery = MediaQuery.of(context);
-                return Container(
-                  key: Key('size-${mediaQuery.size.width}-${mediaQuery.size.height}'),
-                );
-              },
-            ),
-          ),
-        );
-
-        // On non-ohos, size should be original even with enableSplitView.
-        expect(
-          (tester.widget<Container>(find.byType(Container)).key! as ValueKey<String>).value,
-          'size-800.0-600.0',
-        );
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.android),
-    );
   });
 }

@@ -646,6 +646,8 @@ export class FlutterView implements HostVisibilityProvider {
   }
   private windowStatusChangeCallback = (data: window.WindowStatusType) => {
     Log.i(TAG, "windowStatusChangeCallback " + data);
+    // Keep the engine's window status current even while this view is inactive.
+    this.reportWindowStatusToSplitView(data);
     if (!this.isActive) {
       Log.d(TAG, `${this.id} is not active. Ignoring window status change.`);
       return;
@@ -654,6 +656,34 @@ export class FlutterView implements HostVisibilityProvider {
       FlutterManager.getInstance().getFullScreenListener().onScreenStateChanged(data);
     }
   };
+
+  /**
+   * Reports the main window status to the split-view channel.
+   * Split-view only distinguishes FULL_SCREEN vs SPLIT_SCREEN.
+   * Other WindowStatusType values (FLOATING, MINIMIZE, MAXIMIZE, ...) have
+   * unrelated semantics and are not forwarded.
+   * @param status - The event status, or undefined to query the main window.
+   */
+  private reportWindowStatusToSplitView(status?: window.WindowStatusType): void {
+    const channel = this.flutterEngine?.getSplitViewConfigSystemChannel();
+    if (channel == null) {
+      return;
+    }
+    let current: window.WindowStatusType | undefined = status;
+    if (current === undefined) {
+      // Failure to read window status must not prevent engine attachment.
+      try {
+        current = this.mainWindow?.getWindowStatus();
+      } catch (e) {
+        Log.e(TAG, "Failed to get window status: " + JSON.stringify(e));
+        return;
+      }
+    }
+    if (current === window.WindowStatusType.FULL_SCREEN ||
+        current === window.WindowStatusType.SPLIT_SCREEN) {
+      channel.updateWindowStatus(current);
+    }
+  }
   private displayChangeCallback = (data: number) => {
     // Refresh the display info and keep the native system-density snapshot
     // in sync even when a custom DPI scale is active (see
@@ -1153,6 +1183,8 @@ export class FlutterView implements HostVisibilityProvider {
 
     this.updateHostVisibility();
     this.flutterEngine?.updateHostVisibility();
+    // Report the initial status even when the window has not emitted a change.
+    this.reportWindowStatusToSplitView();
     hiTraceMeter.finishTrace("attachToFlutterEngine", 0);
   }
 
