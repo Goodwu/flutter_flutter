@@ -62,7 +62,7 @@ export default class TextInputPlugin implements EditingStateWatcher {
     this.textInputChannel = textInputChannel;
     this.keyEventChannel = keyEventChannel;
     // viewId is used for requestFocus
-    this.mTextInputHandler = new TextInputMethodHandlerImpl(this, viewId, flutterViewContext, textInputChannel);
+    this.mTextInputHandler = new TextInputMethodHandlerImpl(this, viewId, flutterViewContext);
     // The accessor lets the channel route key-driven edits to the ACTIVE
     // handler's editable without adding a required method to the exported
     // TextInputMethodHandler interface (no downstream breaking change). It
@@ -208,6 +208,22 @@ export default class TextInputPlugin implements EditingStateWatcher {
     // working for them; with no survivors the slot is cleared as before.
     this.textInputChannel.releaseTextInputMethodHandler(this.mTextInputHandler);
   }
+
+  /**
+   * Gets the TextInputChannel used to communicate with the Flutter framework.
+   * @returns The current TextInputChannel instance
+   */
+  getTextInputChannel() {
+    return this.textInputChannel;
+  }
+
+  /**
+   * Gets the KeyEventChannel used to forward key events to the Flutter framework.
+   * @returns The current KeyEventChannel, or undefined if not provided
+   */
+  getKeyEventChannel() {
+    return this.keyEventChannel;
+  }
 }
 
 const INPUT_TYPE_NAME =
@@ -231,15 +247,13 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
   /** The editable state for text input. */
   mEditable: ListenableEditingState;
   private mRestartInputPending: boolean = false;
-  private plugin: EditingStateWatcher | Any;
+  private plugin: TextInputPlugin;
   private imcFlag: boolean = false;
   private keyboardStatus: inputMethod.KeyboardStatus = inputMethod.KeyboardStatus.HIDE;
   private inputAttribute: inputMethod.InputAttribute =
     { textInputType: inputMethod.TextInputType.TEXT, enterKeyType: inputMethod.EnterKeyType.NONE };
   private keyboardFocusState: boolean = false;
   private focusViewId: string = "";
-  /** The channel this handler is registered on (injected; optional for tests). */
-  private owningChannel: TextInputChannel | undefined;
   private suppressNextHideForPhysicalPlatformView: boolean = false;
   private pendingTeardownPlatformViewClientId: number = -1;
   // Record the type of soft keyboard that was triggered last time
@@ -297,8 +311,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
    * @param viewId - The view ID for focus management
    * @param flutterViewContext - Optional page-level UIContext used by autoFillManager APIs
    */
-  constructor(plugin: TextInputPlugin | Any, viewId: string, flutterViewContext?: UIContext,
-    owningChannel?: TextInputChannel) {
+  constructor(plugin: TextInputPlugin, viewId: string, flutterViewContext?: UIContext) {
     this.textConfig = {
       inputAttribute: this.inputAttribute
     };
@@ -308,7 +321,6 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
     this.inputTarget = new InputTarget(Type.NO_TARGET, 0);
     this.focusViewId = viewId;
     this.flutterViewContext = flutterViewContext;
-    this.owningChannel = owningChannel;
     this.currentImeName = inputMethod.getCurrentInputMethod().name;
   }
 
@@ -321,15 +333,12 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
    * controller) is a process-wide singleton and every handler's
    * listenKeyBoardEvent() subscribes its own callbacks; without this guard,
    * events fan out to stale handlers of detached views whose edits target
-   * stale clientIds (silently dropped by the framework). The owning channel is
-   * injected by TextInputPlugin's constructor to avoid reflective private
+   * stale clientIds (silently dropped by the framework). The channel is
+   * accessed via plugin.getTextInputChannel() to avoid reflective private
    * field access.
    */
   private isActiveHandler(): boolean {
-    if (this.owningChannel === undefined || this.owningChannel === null) {
-      return true;
-    }
-    return this.owningChannel.textInputMethodHandler === this;
+    return this.plugin.getTextInputChannel().textInputMethodHandler === this;
   }
 
   /**
@@ -871,6 +880,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
       this.keyboardStatus = inputMethod.KeyboardStatus.NONE;
     } else {
       this.isInputMethodAttached = true;
+      this.plugin.getTextInputChannel().textInputCallback?.setCursorPosition();
       this.cacheMethodCall();
       this.keyboardStatus = inputMethod.KeyboardStatus.SHOW;
       this.maybeRunPendingAutofillRequest();
@@ -1033,7 +1043,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
     this.mEditable.removeEditingStateListener(this.plugin);
 
     this.mEditable = new ListenableEditingState(
-      this.plugin.textInputChannel, this.inputTarget.id, this.plugin.keyEventChannel);
+      this.plugin.getTextInputChannel(), this.inputTarget.id, this.plugin.getKeyEventChannel());
 
     this.updateAutofillConfigurationIfNeeded(configuration);
 
@@ -1215,7 +1225,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
     // Clear staging first, then compose → take the fallback path → composing=-1
     this.mEditable.clearPreviewAndComposingState();
     const displayState = PreviewEditingState.composeDisplayState(this.mEditable);
-    this.plugin.textInputChannel.updateEditingState(
+    this.plugin.getTextInputChannel().updateEditingState(
       this.inputTarget.id,
       displayState.text,
       displayState.selectionStart,
@@ -1281,7 +1291,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
         this.pendingTeardownPlatformViewClientId != -1
           ? this.pendingTeardownPlatformViewClientId
           : this.inputTarget.id;
-      this.plugin.textInputChannel.onConnectionClosed(closedClientId);
+      this.plugin.getTextInputChannel().onConnectionClosed(closedClientId);
       this.pendingTeardownPlatformViewClientId = -1;
     }
     this.currentImeName = currentIme.name;
@@ -1562,7 +1572,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
 
   private applyAutofillEditingState(editingState: TextEditState): void {
     this.mEditable.updateTextInputState(editingState);
-    this.plugin.textInputChannel.updateEditingState(
+    this.plugin.getTextInputChannel().updateEditingState(
       this.inputTarget.id,
       editingState.text,
       editingState.selectionStart,
@@ -1779,7 +1789,7 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
     });
 
     if (editingValues.size > 0) {
-      this.plugin.textInputChannel.updateEditingStateWithTag(this.inputTarget.id, editingValues);
+      this.plugin.getTextInputChannel().updateEditingStateWithTag(this.inputTarget.id, editingValues);
     }
   }
 
