@@ -60,7 +60,13 @@ echo "[$(date +%H:%M:%S)] START: SHARD=$SHARD SUBSHARD=$SUBSHARD" | tee "$LOG_FI
 
 run_test() {
     cd "$FLUTTER_ROOT"
-    local -a cmd=(dart dev/bots/test.dart)
+    # --no-dds: with --coverage, `flutter test` starts a VM service in every
+    # flutter_tester and a Dart Development Service process (~32 MB) in front
+    # of each; the exited ones stay as zombies until the tool exits (build
+    # 20261203-1-00292: 189 alive, 974 zombies across the shard pool). The
+    # tool collects coverage through the tester's VM service directly without
+    # it. test.dart forwards unknown args to every `flutter test` of the shard.
+    local -a cmd=(dart dev/bots/test.dart --no-dds)
     if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then
         cmd+=("${EXTRA_ARGS[@]}")
     fi
