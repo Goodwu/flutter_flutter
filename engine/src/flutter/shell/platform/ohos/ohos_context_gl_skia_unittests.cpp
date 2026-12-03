@@ -42,6 +42,7 @@
 #include "flutter/shell/platform/ohos/ohos_environment_gl.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/mock/GrMockTypes.h"
 
@@ -61,17 +62,16 @@ namespace flutter {
 namespace testing {
 namespace fake_egl {
 
-const EGLDisplay kFakeDisplay = reinterpret_cast<EGLDisplay>(0x9001);
-const EGLConfig kFakeConfig = reinterpret_cast<EGLConfig>(0x9002);
-const EGLSurface kFakeOnscreenSurface = reinterpret_cast<EGLSurface>(0x3000);
-const EGLSurface kFakePbufferSurface = reinterpret_cast<EGLSurface>(0x3100);
-const EGLContext kFakeCtxBase = reinterpret_cast<EGLContext>(0x2000);
-const EGLSurface kFakeSurfaceA = reinterpret_cast<EGLSurface>(0x3200);
-const EGLSurface kFakeSurfaceB = reinterpret_cast<EGLSurface>(0x3300);
-const EGLContext kFakeContextA = reinterpret_cast<EGLContext>(0x2100);
-const EGLContext kFakeContextB = reinterpret_cast<EGLContext>(0x2200);
-OHNativeWindow* const kFakeNativeWindow =
-    reinterpret_cast<OHNativeWindow*>(0x1100);
+const EGLDisplay kFakeDisplay = FakeHandle<EGLDisplay, 1>::get();
+const EGLConfig kFakeConfig = FakeHandle<EGLConfig, 2>::get();
+const EGLSurface kFakeOnscreenSurface = FakeHandle<EGLSurface, 3>::get();
+const EGLSurface kFakePbufferSurface = FakeHandle<EGLSurface, 4>::get();
+const EGLContext kFakeCtxBase = FakeHandle<EGLContext, 5>::get();
+const EGLSurface kFakeSurfaceA = FakeHandle<EGLSurface, 6>::get();
+const EGLSurface kFakeSurfaceB = FakeHandle<EGLSurface, 7>::get();
+const EGLContext kFakeContextA = FakeHandle<EGLContext, 8>::get();
+const EGLContext kFakeContextB = FakeHandle<EGLContext, 9>::get();
+OHNativeWindow* const kFakeNativeWindow = FakeHandle<OHNativeWindow*>::get();
 
 struct FakeEGLState {
   bool active = false;

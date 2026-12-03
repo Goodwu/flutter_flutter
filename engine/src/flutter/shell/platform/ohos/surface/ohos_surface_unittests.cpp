@@ -15,6 +15,7 @@
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
 #include "flutter/shell/platform/ohos/surface/ohos_surface.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace flutter {
 
@@ -30,7 +31,7 @@ std::shared_ptr<OHOSContext> MakeContext() {
 }
 
 [[maybe_unused]] OHNativeWindow* const kFakeWindowHandle =
-    reinterpret_cast<OHNativeWindow*>(0x1000);
+    FakeHandle<OHNativeWindow*, 1>::get();
 
 fml::RefPtr<OHOSNativeWindow> MakeWindow(OHNativeWindow* handle) {
   return fml::MakeRefCounted<OHOSNativeWindow>(handle);
@@ -80,8 +81,8 @@ class FakeOHOSSurface : public OHOSSurface {
   int last_paint_fence_fd_ = -1;
 };
 
-OHNativeWindow* const kHandleA = reinterpret_cast<OHNativeWindow*>(0x1000);
-OHNativeWindow* const kHandleB = reinterpret_cast<OHNativeWindow*>(0x2000);
+OHNativeWindow* const kHandleA = FakeHandle<OHNativeWindow*, 1>::get();
+OHNativeWindow* const kHandleB = FakeHandle<OHNativeWindow*, 2>::get();
 
 bool RegisteredAlive(const void* surface) {
   std::lock_guard<std::mutex> lock(g_surface_alive_mutex);

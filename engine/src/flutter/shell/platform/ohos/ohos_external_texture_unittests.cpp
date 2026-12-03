@@ -49,6 +49,7 @@
 #include "flutter/fml/log_settings.h"
 #include "flutter/shell/platform/ohos/ohos_external_texture_vulkan.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -196,7 +197,7 @@ inline OHNativeWindowBuffer* ReleaseProbeBuffer() {
 }
 
 EGLSyncKHR StubCreateSyncOk(EGLDisplay, EGLenum, const EGLint*) {
-  return reinterpret_cast<EGLSyncKHR>(0x1234);
+  return FakeHandle<EGLSyncKHR, 1>::get();
 }
 
 EGLSyncKHR StubCreateSyncNoSync(EGLDisplay, EGLenum, const EGLint*) {
@@ -224,7 +225,7 @@ EGLImageKHR StubCreateImageOk(EGLDisplay,
                               EGLenum,
                               EGLClientBuffer,
                               const EGLint*) {
-  return reinterpret_cast<EGLImageKHR>(0x5678);
+  return FakeHandle<EGLImageKHR, 2>::get();
 }
 
 EGLImageKHR StubCreateImageNoImage(EGLDisplay,
@@ -1018,8 +1019,7 @@ TEST_F(OhosExternalTextureTest, DestroyNativeImageSourceExternalBranch) {
   g_external_texture_set.insert(key);
   texture_->RemoveFromExternalTextureSet(source);
   EXPECT_EQ(g_external_texture_set.count(key), 0u);
-  texture_->RemoveFromExternalTextureSet(
-      reinterpret_cast<OH_NativeImage*>(0x999));
+  texture_->RemoveFromExternalTextureSet(FakeHandle<OH_NativeImage*>::get());
   EXPECT_TRUE(g_external_texture_set.empty());
 
   texture_->source_is_external_ = true;
@@ -1144,7 +1144,7 @@ extern "C" EGLDisplay eglGetCurrentDisplay(void) {
 class StubDisplayScope {
  public:
   StubDisplayScope() {
-    g_current_display_override = reinterpret_cast<EGLDisplay>(0x1234);
+    g_current_display_override = FakeHandle<EGLDisplay, 1>::get();
   }
   ~StubDisplayScope() { g_current_display_override = EGL_NO_DISPLAY; }
 };
@@ -1625,7 +1625,7 @@ TEST_F(OhosExternalTextureTest,
        DefaultOnFrameAvailableToleratesAcquireFailure) {
   ::GraphicStubKnobGuard guard;
   EXPECT_NO_FATAL_FAILURE(OHOSExternalTexture::DefaultOnFrameAvailable(
-      reinterpret_cast<OH_NativeImage*>(0x5)));
+      FakeHandle<OH_NativeImage*>::get()));
 }
 
 TEST_F(OhosExternalTextureTest, FenceProcsPartialMissing) {

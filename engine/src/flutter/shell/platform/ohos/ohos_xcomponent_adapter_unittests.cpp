@@ -21,6 +21,7 @@
 #include "flutter/shell/platform/ohos/ohos_shell_holder.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_napi_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace flutter {
 
@@ -711,8 +712,8 @@ TEST_F(XComponentAdapterTest, OnSurfaceCreatedOverlayStashedWithoutA11y) {
 TEST_F(XComponentAdapterTest, ExportRegistersEmptyIdBase) {
   StubNapiSetValuetype(napi_undefined);
   XComponentAdapter* adapter = XComponentAdapter::GetInstance();
-  napi_env env = reinterpret_cast<napi_env>(0xF00D);
-  napi_value exports = reinterpret_cast<napi_value>(0x1);
+  napi_env env = FakeHandle<napi_env>::get();
+  napi_value exports = FakeHandle<napi_value>::get();
   EXPECT_NO_FATAL_FAILURE(adapter->Export(env, exports));
   StubNapiFailUnwrap(napi_generic_failure);
   EXPECT_FALSE(adapter->Export(env, exports));
@@ -853,7 +854,7 @@ TEST_F(XComponentAdapterTest, TouchSubViewRoutesWithSubViewId) {
   xc.is_sub_view_ = true;
   xc.sub_view_id_ = 4;
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchTouchEvent(
-      reinterpret_cast<OH_NativeXComponent*>(0x1), nullptr));
+      FakeHandle<OH_NativeXComponent*>::get(), nullptr));
 }
 
 TEST_F(XComponentAdapterTest, AxisSubViewRoutesWithSubViewId) {
@@ -869,8 +870,8 @@ TEST_F(XComponentAdapterTest, AxisSubViewRoutesWithSubViewId) {
   xc.is_sub_view_ = true;
   xc.sub_view_id_ = 6;
   EXPECT_NO_FATAL_FAILURE(
-      xc.OnDispatchAxisEvent(reinterpret_cast<OH_NativeXComponent*>(0x1),
-                             nullptr, ARKUI_UIINPUTEVENT_TYPE_AXIS));
+      xc.OnDispatchAxisEvent(FakeHandle<OH_NativeXComponent*>::get(), nullptr,
+                             ARKUI_UIINPUTEVENT_TYPE_AXIS));
 }
 
 TEST_F(XComponentAdapterTest, TouchDroppedAsDuplicateUpReachesProcessor) {
@@ -884,7 +885,7 @@ TEST_F(XComponentAdapterTest, TouchDroppedAsDuplicateUpReachesProcessor) {
   xc.is_engine_attached_ = true;
   xc.is_surface_present_ = true;
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchTouchEvent(
-      reinterpret_cast<OH_NativeXComponent*>(0x1), nullptr));
+      FakeHandle<OH_NativeXComponent*>::get(), nullptr));
 }
 
 TEST_F(XComponentAdapterTest, SurfaceLifecycleWithLiveHolder) {
@@ -905,18 +906,18 @@ TEST_F(XComponentAdapterTest, SurfaceLifecycleWithLiveHolder) {
   g_graphic_stub.geometry_height = 240;
 
   EXPECT_NO_FATAL_FAILURE(
-      xc.OnSurfaceCreated(reinterpret_cast<OH_NativeXComponent*>(0x1), window));
+      xc.OnSurfaceCreated(FakeHandle<OH_NativeXComponent*>::get(), window));
   holder->WaitRasterTasksFinished();
   EXPECT_EQ(xc.window_, window);
   EXPECT_TRUE(xc.is_surface_present_);
 
   EXPECT_NO_FATAL_FAILURE(
-      xc.OnSurfaceChanged(reinterpret_cast<OH_NativeXComponent*>(0x1), window));
+      xc.OnSurfaceChanged(FakeHandle<OH_NativeXComponent*>::get(), window));
   holder->WaitRasterTasksFinished();
   EXPECT_TRUE(xc.is_surface_present_);
 
-  EXPECT_NO_FATAL_FAILURE(xc.OnSurfaceDestroyed(
-      reinterpret_cast<OH_NativeXComponent*>(0x1), window));
+  EXPECT_NO_FATAL_FAILURE(
+      xc.OnSurfaceDestroyed(FakeHandle<OH_NativeXComponent*>::get(), window));
   EXPECT_FALSE(xc.is_surface_present_);
   holder->WaitRasterTasksFinished();
   g_graphic_stub.engaged = 0;
@@ -962,7 +963,7 @@ TEST_F(XComponentAdapterTest, TouchMouseAxisWithLiveHolder) {
   static char window_storage;
   xc.window_ = &window_storage;
   GraphicStubKnobGuard knob_guard;
-  auto* comp = reinterpret_cast<OH_NativeXComponent*>(0x1);
+  auto* comp = FakeHandle<OH_NativeXComponent*>::get();
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchTouchEvent(comp, xc.window_));
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchMouseEvent(comp, xc.window_));
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchMouseLeaveEvent(comp));
@@ -1072,7 +1073,7 @@ TEST_F(XComponentAdapterTest, InputAndSurfaceNdkFailureEdges) {
   static char window_storage;
   xc.window_ = &window_storage;
   GraphicStubKnobGuard knob_guard;
-  auto* comp = reinterpret_cast<OH_NativeXComponent*>(0x1);
+  auto* comp = FakeHandle<OH_NativeXComponent*>::get();
 
   g_stub_graphic_fail_mask = kStubFailGetTouchEvent;
   EXPECT_NO_FATAL_FAILURE(xc.OnDispatchTouchEvent(comp, xc.window_));

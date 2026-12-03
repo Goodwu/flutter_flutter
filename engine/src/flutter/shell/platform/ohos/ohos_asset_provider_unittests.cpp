@@ -14,6 +14,7 @@
 #include <rawfile/raw_file_manager.h>
 #include <cstring>
 #include "flutter/shell/platform/ohos/ohos_asset_provider.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -78,14 +79,14 @@ TEST(OHOSAssetProvider, OperatorEqualsReturnsTrueForSameHandle) {
 
 // Constructor with void* overload
 TEST(OHOSAssetProvider, ConstructorWithVoidPointer) {
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   EXPECT_EQ(provider.GetHandle(), handle);
 }
 
 // Constructor with void* overload, default dir is "flutter_assets"
 TEST(OHOSAssetProvider, ConstructorWithVoidPointerDefaultDir) {
-  void* handle = reinterpret_cast<void*>(0x5678);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle);
   EXPECT_EQ(provider.GetHandle(), handle);
 }
@@ -99,7 +100,7 @@ TEST(OHOSAssetProvider, IsValidReturnsFalseWhenHandleIsNull) {
 }
 
 TEST(OHOSAssetProvider, IsValidReturnsTrueWhenHandleIsNotNull) {
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle);
   EXPECT_TRUE(provider.IsValid());
 }
@@ -119,7 +120,7 @@ TEST(OHOSAssetProvider, IsValidReturnsFalseForSharedPtrWithNullImpl) {
 // ===== IsValidAfterAssetManagerChange =====
 
 TEST(OHOSAssetProvider, IsValidAfterAssetManagerChangeAlwaysReturnsTrue) {
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle);
   EXPECT_TRUE(provider.IsValidAfterAssetManagerChange());
 }
@@ -133,7 +134,7 @@ TEST(OHOSAssetProvider, IsValidAfterAssetManagerChangeReturnsTrueEvenWhenNull) {
 // ===== GetType =====
 
 TEST(OHOSAssetProvider, GetTypeReturnsApkAssetProvider) {
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle);
   EXPECT_EQ(provider.GetType(),
             AssetResolver::AssetResolverType::kApkAssetProvider);
@@ -256,7 +257,7 @@ extern "C" RawFile* OH_ResourceManager_OpenRawFile(
     return nullptr;
   }
   // Return a non-null fake pointer indicating successful open
-  return reinterpret_cast<RawFile*>(0xDEAD);
+  return FakeHandle<RawFile*>::get();
 }
 
 // Stub: OH_ResourceManager_GetRawFileSize
@@ -351,7 +352,7 @@ void SetRawFileStubOpenFail(bool fail) {
 // OpenRawFile succeeds
 TEST(OHOSAssetProvider, GetAsMappingReturnsMappingWhenOpenSucceeds) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -362,7 +363,7 @@ TEST(OHOSAssetProvider, GetAsMappingReturnsMappingWhenOpenSucceeds) {
 // GetAsMapping's returned Mapping GetSize should return RawFileSize
 TEST(OHOSAssetProvider, GetAsMappingMappingGetSizeReturnsRawFileSize) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -372,7 +373,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingGetSizeReturnsRawFileSize) {
 // GetAsMapping's returned Mapping GetMapping should return non-null pointer
 TEST(OHOSAssetProvider, GetAsMappingMappingGetMappingReturnsNonNull) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -382,7 +383,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingGetMappingReturnsNonNull) {
 // GetAsMapping's returned Mapping GetMapping should contain the read file data
 TEST(OHOSAssetProvider, GetAsMappingMappingContainsFileData) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -397,7 +398,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingContainsFileData) {
 // GetAsMapping's returned Mapping IsDontNeedSafe should return false
 TEST(OHOSAssetProvider, GetAsMappingMappingIsDontNeedSafeReturnsFalse) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -407,7 +408,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingIsDontNeedSafeReturnsFalse) {
 // GetAsMapping's Mapping destructor should call OH_ResourceManager_CloseRawFile
 TEST(OHOSAssetProvider, GetAsMappingMappingDestructorClosesRawFile) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   {
     auto mapping = provider.GetAsMapping("test.txt");
@@ -421,7 +422,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingDestructorClosesRawFile) {
 TEST(OHOSAssetProvider, GetAsMappingReturnsNullWhenAllOpensFail) {
   RequireRawFileStubWorld();
   ForceAllOpensFail();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   EXPECT_EQ(mapping, nullptr);
@@ -433,7 +434,7 @@ TEST(OHOSAssetProvider, GetAsMappingReturnsNullWhenAllOpensFail) {
 // when handle is non-null but treated as NativeResourceManager
 TEST(OHOSAssetProvider, GetAsMappingPassesHandleToOpenRawFile) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0xBEEF);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "assets");
   auto mapping = provider.GetAsMapping("file.txt");
   ASSERT_NE(mapping, nullptr);
@@ -442,7 +443,7 @@ TEST(OHOSAssetProvider, GetAsMappingPassesHandleToOpenRawFile) {
 // GetAsMapping's returned Mapping GetSize should be consistent across calls
 TEST(OHOSAssetProvider, GetAsMappingMappingGetSizeConsistent) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -456,7 +457,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingGetSizeConsistent) {
 // across calls
 TEST(OHOSAssetProvider, GetAsMappingMappingGetMappingConsistent) {
   RequireRawFileStubWorld();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -468,7 +469,7 @@ TEST(OHOSAssetProvider, GetAsMappingMappingGetMappingConsistent) {
 TEST(OHOSAssetProvider, MappingToleratesNegativeReadResult) {
   RequireRawFileStubWorld();
   ForceNegativeReadResult();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -482,7 +483,7 @@ TEST(OHOSAssetProvider, MappingToleratesNegativeReadResult) {
 TEST(OHOSAssetProvider, ZeroSizeRawFileSkipsBufferAllocation) {
   RequireRawFileStubWorld();
   SetStubRawFileSize(0);
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   {
     auto mapping = provider.GetAsMapping("empty.bin");
@@ -498,7 +499,7 @@ TEST(OHOSAssetProvider, ZeroSizeRawFileSkipsBufferAllocation) {
 TEST(OHOSAssetProvider, GetAsMappingFallbackSecondOpenSucceeds) {
   RequireRawFileStubWorld();
   ForceFirstOpenFail();
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("test.txt");
   ASSERT_NE(mapping, nullptr);
@@ -513,7 +514,7 @@ TEST(OHOSAssetProvider, MappingServesConfiguredContent) {
   RequireRawFileStubWorld();
   static const char kJson[] = "{\"SWITCH\":1}";
   SetRawFileStubContent(kJson, sizeof(kJson) - 1);
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   auto mapping = provider.GetAsMapping("framesconfig.json");
   ASSERT_NE(mapping, nullptr);
@@ -524,7 +525,7 @@ TEST(OHOSAssetProvider, MappingServesConfiguredContent) {
 TEST(OHOSAssetProvider, HugeRawFileSizeMallocFailureKeepsBufferNull) {
   RequireRawFileStubWorld();
   SetStubRawFileSize(1ULL << 62);
-  void* handle = reinterpret_cast<void*>(0x1234);
+  void* handle = FakeHandle<void*>::get();
   OHOSAssetProvider provider(handle, "my_assets");
   {
     auto mapping = provider.GetAsMapping("huge.bin");

@@ -42,6 +42,7 @@
 #include <vector>
 #include "flutter/fml/log_settings.h"
 #include "flutter/fml/platform/ohos/dynamic_library_loader.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "gtest/gtest.h"
 
@@ -100,7 +101,7 @@ int64_t GetInt64Param(const char* name) {
 
 // A fake non-null ParamList pointer used by the stub.
 ParamList FakeParamList() {
-  return reinterpret_cast<ParamList>(0x1234);
+  return flutter::testing::FakeHandle<ParamList>::get();
 }
 
 struct FakeProcessorLog {
@@ -220,7 +221,7 @@ HiAppEvent_Processor* FakeCreateProcessor(const char* name) {
   GetFakeLog().create_name = name ? name : "";
   return GetFakeLog().create_return_null
              ? nullptr
-             : reinterpret_cast<HiAppEvent_Processor*>(0x5678);
+             : flutter::testing::FakeHandle<HiAppEvent_Processor*>::get();
 }
 
 int FakeSetReportPolicy(HiAppEvent_Processor* processor,

@@ -18,6 +18,7 @@
 #include <thread>
 #include "flutter/fml/log_settings.h"
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "gtest/gtest.h"
 
@@ -632,8 +633,8 @@ TEST_F(OhosVsyncVotingMgrTest, ApplyTranslateConfigValidOverrideWins) {
 }
 
 TEST_F(OhosVsyncVotingMgrTest, SetAssetProviderSecondCallIgnored) {
-  void* handle_a = reinterpret_cast<void*>(0x11);
-  void* handle_b = reinterpret_cast<void*>(0x22);
+  void* handle_a = FakeHandle<void*, 1>::get();
+  void* handle_b = FakeHandle<void*, 2>::get();
   mgr_->SetAssetProvider(std::make_unique<OHOSAssetProvider>(handle_a));
   ASSERT_NE(mgr_->asset_provider_, nullptr);
   mgr_->SetAssetProvider(std::make_unique<OHOSAssetProvider>(handle_b));
@@ -768,7 +769,7 @@ TEST_F(OhosVsyncVotingMgrTest, CtorDlopenFailureDisablesAllVoting) {
   EXPECT_EQ(mgr->touch_voting_.load(), 0);
   EXPECT_EQ(mgr->video_voting_.load(), 0);
 
-  OH_NativeVSync* dummy = reinterpret_cast<OH_NativeVSync*>(0x1);
+  OH_NativeVSync* dummy = FakeHandle<OH_NativeVSync*>::get();
   mgr->VotingByNativeVsync(dummy);
   mgr->VotingBySelf();
   mgr->AttachNativeVsync("redirect_entry", dummy);
@@ -776,7 +777,7 @@ TEST_F(OhosVsyncVotingMgrTest, CtorDlopenFailureDisablesAllVoting) {
   EXPECT_EQ(mgr->native_vsync_map_.count("redirect_entry"), 0u);
 
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x22)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*, 2>::get()));
   EXPECT_EQ(mgr->asset_provider_, nullptr);
 
   mgr->ParseFramesCfg();
@@ -804,7 +805,7 @@ TEST_F(OhosVsyncVotingMgrTest, SwitchOffJsonDisablesLtpo) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_OFF);
   mgr->VoteAnimationValue(AnimationType::AN_TYPE_TRANSLATE, 1.0, 4000.0);
@@ -818,7 +819,7 @@ TEST_F(OhosVsyncVotingMgrTest, SwitchNonNumericKeepsDefaultLtpo) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   EXPECT_EQ(mgr->frames_config_vec_.size(), 5u);
@@ -831,7 +832,7 @@ TEST_F(OhosVsyncVotingMgrTest, InvalidJsonKeepsDefaultLtpo) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   EXPECT_EQ(mgr->frames_config_vec_.size(), 5u);
@@ -843,7 +844,7 @@ TEST_F(OhosVsyncVotingMgrTest, OpenFailKeepsDefaultLtpo) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   EXPECT_EQ(mgr->frames_config_vec_.size(), 5u);
@@ -855,7 +856,7 @@ TEST_F(OhosVsyncVotingMgrTest, EmptyFileDataKeepsDefaultLtpo) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   EXPECT_EQ(mgr->frames_config_vec_.size(), 5u);
@@ -870,7 +871,7 @@ TEST_F(OhosVsyncVotingMgrTest, NoSwitchKeyAppliesTranslateOverride) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   EXPECT_EQ(mgr->frames_config_vec_.size(), 1u);
@@ -885,7 +886,7 @@ TEST_F(OhosVsyncVotingMgrTest, TranslateOverrideEndToEnd) {
   OhosVsyncVotingMgr::ResetInstance();
   auto mgr = OhosVsyncVotingMgr::GetInstance();
   mgr->SetAssetProvider(
-      std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+      std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
   mgr->ParseFramesCfg();
   EXPECT_EQ(mgr->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
   ASSERT_EQ(mgr->frames_config_vec_.size(), 1u);
@@ -935,7 +936,7 @@ TEST_F(OhosVsyncVotingMgrTest, QuietFirstParseSkipsDefaultLtpoWarnings) {
       GTEST_SKIP() << "libnative_vsync.so unavailable";
     }
     mgr->SetAssetProvider(
-        std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x99)));
+        std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
     mgr->ParseFramesCfg();
     mgr->CheckVotingSwitchState();
     OhosVsyncVotingMgr::ResetInstance();
@@ -1027,9 +1028,9 @@ TEST_F(OhosVsyncVotingMgrTest, LogSeverityReplayRemainingEdges) {
     EXPECT_EQ(mgr_->CheckVotingSwitchState(), LTPOSwitchState::LTPO_SWITCH_ON);
     mgr_->SetAssetProvider(nullptr);
     mgr_->SetAssetProvider(
-        std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x33)));
+        std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
     mgr_->SetAssetProvider(
-        std::make_unique<OHOSAssetProvider>(reinterpret_cast<void*>(0x44)));
+        std::make_unique<OHOSAssetProvider>(FakeHandle<void*>::get()));
 
     Json::Value root;
     const char* valid = "{\"SWITCH\":1}";
@@ -1065,7 +1066,7 @@ TEST_F(OhosVsyncVotingMgrTest, LogSeverityReplayRemainingEdges) {
       mgr->VoteTouchValue(
           VVMTouchType::TOUCH_TYPE_DOWN,
           fml::TimePoint::Now().ToEpochDelta().ToMilliseconds());
-      mgr->VotingByNativeVsync(reinterpret_cast<OH_NativeVSync*>(0x1));
+      mgr->VotingByNativeVsync(FakeHandle<OH_NativeVSync*>::get());
       mgr->SetAssetProvider(nullptr);
       mgr->ParseFramesCfg();
     }

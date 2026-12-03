@@ -22,6 +22,7 @@
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
 #include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "gtest/gtest.h"
 
 extern "C" int g_stub_sdk_api_version;
@@ -341,7 +342,7 @@ TEST_F(VsyncWaiterOhosTest, OnVsyncFromOHOSNoCacheKeepsDeadlineEqualToTarget) {
 
 TEST_F(VsyncWaiterOhosTest, SetDvsyncSwitchApiVersionZeroQueriesSdk) {
   waiter_->nativeDvsyncFunc_ = &FakeDvsyncFunc;
-  waiter_->handle_ = reinterpret_cast<void*>(0x1);
+  waiter_->handle_ = FakeHandle<void*>::get();
   int saved_version = g_stub_sdk_api_version;
   g_stub_sdk_api_version = 20;
   waiter_->apiVersion_ = 0;

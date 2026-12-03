@@ -20,6 +20,7 @@
 #include "flutter/impeller/core/texture_descriptor.h"
 #include "flutter/shell/platform/ohos/ohos_external_texture.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
 
@@ -108,8 +109,8 @@ TEST_F(OhosExternalTextureVkUt, ConstructStoresContext) {
 }
 
 TEST_F(OhosExternalTextureVkUt, SetGPUFenceRejectsNullFencePointer) {
-  EXPECT_NO_FATAL_FAILURE(texture_->SetGPUFence(
-      reinterpret_cast<OHNativeWindowBuffer*>(0x1), nullptr));
+  EXPECT_NO_FATAL_FAILURE(
+      texture_->SetGPUFence(FakeHandle<OHNativeWindowBuffer*>::get(), nullptr));
 }
 
 TEST_F(OhosExternalTextureVkUt, SetGPUFenceRejectsNullWindowBuffer) {
@@ -133,27 +134,25 @@ TEST_F(OhosExternalTextureVkUt, SetGPUFenceClosesOldFdAndFailsConvert) {
   UpdateFromNativeWindowBufferFail(1);
   int fd = MakeFenceFd(false);
   ASSERT_GT(fd, 0);
-  texture_->SetGPUFenceDirect(reinterpret_cast<OHNativeWindowBuffer*>(0x10),
-                              &fd);
+  texture_->SetGPUFenceDirect(FakeHandle<OHNativeWindowBuffer*>::get(), &fd);
   EXPECT_EQ(fd, -1);
   fml::ScopedSetLogSettings quiet({fml::kLogFatal});
   int again = -1;
-  texture_->SetGPUFenceDirect(reinterpret_cast<OHNativeWindowBuffer*>(0x10),
-                              &again);
+  texture_->SetGPUFenceDirect(FakeHandle<OHNativeWindowBuffer*>::get(), &again);
   EXPECT_EQ(again, -1);
 }
 
 TEST_F(OhosExternalTextureVkUt, SetGPUFenceInvalidOldFdSkipsClose) {
   UpdateFromNativeWindowBufferFail(1);
   int fd = -1;
-  texture_->SetGPUFence(reinterpret_cast<OHNativeWindowBuffer*>(0x10), &fd);
+  texture_->SetGPUFence(FakeHandle<OHNativeWindowBuffer*>::get(), &fd);
   EXPECT_EQ(fd, -1);
 }
 
 TEST_F(OhosExternalTextureVkUt, SetGPUFenceConvertOkWithoutTrackedTexture) {
   UpdateFromNativeWindowBufferFail(0);
   int fd = -1;
-  texture_->SetGPUFence(reinterpret_cast<OHNativeWindowBuffer*>(0x10), &fd);
+  texture_->SetGPUFence(FakeHandle<OHNativeWindowBuffer*>::get(), &fd);
   EXPECT_EQ(fd, -1);
 }
 
