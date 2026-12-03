@@ -106,6 +106,11 @@ class SyncThrowingHapticHandler extends FakeHandler {
   }
 }
 
+function expectMask(requested: DeviceOrientation[], expected: number): void {
+  const channel = getPlatformChannel();
+  expect(channel.decodeOrientations(requested)).assertEqual(expected);
+}
+
 function getPlatformChannel(): PlatformChannel {
   const flutterNapi: FlutterNapi = new FlutterNapi();
   const manager: resourceManager.ResourceManager = getContext().resourceManager;
@@ -658,11 +663,6 @@ export default function platformChannelTest() {
     const down = DeviceOrientation.PORTRAIT_DOWN;
     const left = DeviceOrientation.LANDSCAPE_LEFT;
     const right = DeviceOrientation.LANDSCAPE_RIGHT;
-
-    function expectMask(requested: DeviceOrientation[], expected: number): void {
-      const channel = getPlatformChannel();
-      expect(channel.decodeOrientations(requested)).assertEqual(expected);
-    }
 
     it('keeps portrait when portraitUp is requested before landscapeRight', Level.LEVEL1, () => {
       expectMask([up, right], window.Orientation.PORTRAIT);
