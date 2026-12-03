@@ -8,6 +8,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import '../services/split_view_config_loader.dart';
+import 'split_view_debug.dart';
 
 /// Controls the split-view layout and route placement within the app.
 ///
@@ -290,6 +291,31 @@ class SplitViewConfig {
     _splitDividerColorDark = colors.dark;
     _drawableRectHook = _parseBool(config['drawableRectHook'], fallback: false);
     _enableInSplitScreen = _parseBool(config['enableInSplitScreen'], fallback: false);
+
+    final modeLabel = isShoppingMode ? 'shopping' : 'navigation';
+    assert(
+      splitViewDebug(
+        () =>
+            'Parsed config: mode=$modeLabel, '
+            'enableWideWindowSplit=$_enableWideWindowSplit, '
+            'enableSquareWindowSplit=$_enableSquareWindowSplit, '
+            'homePage=$_homePage, '
+            'relatedPage=$_relatedPage, '
+            'fullScreenPages=$_fullScreenPages, '
+            'transPages=${_transPageSet.toList()}, '
+            'pagePairsFrom=${_pagePairsByFrom.keys.toList()}, '
+            'enableReducedContainerSize=$_enableReducedContainerSize, '
+            'supportLandscapeFullscreen=$_supportLandscapeFullscreen, '
+            'hasPlaceholderIcon=${_placeholderIconData != null}',
+      ),
+    );
+    // Pack switch states and mode into the trace label so they are visible in
+    // HiTrace without relying on the arguments mechanism (which the OHOS
+    // systrace recorder does not forward). Other details (homePage,
+    // fullScreenPages, ...) are logged via splitViewDebug above.
+    splitViewTrace(
+      'Config.Parsed wide=$_enableWideWindowSplit square=$_enableSquareWindowSplit mode=$modeLabel',
+    );
   }
 
   /// Sets whether wide window split is enabled.

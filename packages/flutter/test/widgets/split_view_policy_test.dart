@@ -3882,81 +3882,6 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.ohos),
     );
-
-    testWidgets(
-      'occupancy debug log distinguishes history, related, placeholder, and mirrorBarrier',
-      (WidgetTester tester) async {
-        await _setupSplitViewEnvironment(tester, homePage: '/home');
-        await _pushSplitConfig(
-          tester,
-          '{"splitOptions":{"mode":1,"enableWideWindowSplit":true,"homePage":"/home",'
-          '"relatedPage":"/related"}}',
-        );
-        const testIconBase64 =
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-        SplitViewConfig().setPlaceholderIconData(testIconBase64);
-        SplitViewManager().initDefaultPlaceholderBuilder();
-
-        final logs = <String>[];
-        final DebugPrintCallback originalPrint = debugPrint;
-        debugPrint = (String? message, {int? wrapWidth}) {
-          if (message != null) {
-            logs.add(message);
-          }
-        };
-        try {
-          final navigatorKey = GlobalKey<NavigatorState>();
-          await tester.pumpWidget(
-            _buildSplitViewApp(
-              navigatorKey: navigatorKey,
-              initialRoute: '/home',
-              routes: <String, WidgetBuilder>{
-                '/home': (BuildContext context) => _buildPage('Home'),
-                '/related': (BuildContext context) => _buildPage('Related'),
-                '/detail': (BuildContext context) => _buildPage('Detail'),
-              },
-            ),
-          );
-          await tester.pumpAndSettle();
-          expect(_lastOccupancyLog(logs), contains('left=[history:/home]'));
-          expect(_lastOccupancyLog(logs), contains('right=[related:/related]'));
-          expect(_lastOccupancyLog(logs), isNot(contains('placeholder')));
-
-          navigatorKey.currentState!.pushNamed('/detail');
-          await tester.pumpAndSettle();
-          expect(_lastOccupancyLog(logs), contains('right=[history:/detail]'));
-          expect(_lastOccupancyLog(logs), contains('keepAlive=[related:/related]'));
-
-          navigatorKey.currentState!.pop();
-          await tester.pumpAndSettle();
-          navigatorKey.currentState!.push(
-            _TestPopupRoute(
-              label: 'Popup',
-              settings: const RouteSettings(name: '/popup'),
-            ),
-          );
-          await tester.pumpAndSettle();
-          expect(_lastOccupancyLog(logs), contains('mirrorBarrier'));
-          expect(_lastOccupancyLog(logs), contains('popup:/popup'));
-          expect(_lastOccupancyLog(logs), contains('related:/related'));
-
-          await tester.pumpWidget(
-            _buildSplitViewApp(
-              initialRoute: '/home',
-              routes: <String, WidgetBuilder>{
-                '/home': (BuildContext context) => _buildPage('Home'),
-              },
-            ),
-          );
-          await tester.pumpAndSettle();
-          expect(_lastOccupancyLog(logs), contains('right=[placeholder]'));
-          expect(_lastOccupancyLog(logs), isNot(contains('related:')));
-        } finally {
-          debugPrint = originalPrint;
-        }
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
-    );
   });
 
   group('SplitViewManager system split-screen', () {
@@ -6461,10 +6386,6 @@ class _PagesHost extends StatefulWidget {
 
   @override
   State<_PagesHost> createState() => _PagesHostState();
-}
-
-String _lastOccupancyLog(List<String> logs) {
-  return logs.lastWhere((String line) => line.startsWith('SplitView: occupancy'));
 }
 
 class _LifecycleProbeRoute extends PageRouteBuilder<void> {

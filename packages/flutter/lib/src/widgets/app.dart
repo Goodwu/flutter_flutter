@@ -40,6 +40,7 @@ import 'semantics_debugger.dart';
 import 'shared_app_data.dart';
 import 'shortcuts.dart';
 import 'split_view_config.dart';
+import 'split_view_debug.dart';
 import 'split_view_manager.dart';
 import 'tap_region.dart';
 import 'text.dart';
@@ -1505,13 +1506,15 @@ class _WidgetsAppState extends State<WidgetsApp> with WidgetsBindingObserver {
   void _determinePriorityMainPage() {
     final String? homePage = SplitViewConfig().homePage;
     if (homePage != null) {
-      debugPrint('SplitView: Main page determined by config homePage: $homePage');
+      assert(splitViewDebug(() => 'Main page determined by config homePage: $homePage'));
+      splitViewTrace('MainPage homePage=$homePage source=config');
       SplitViewManager().setRealHomePage(homePage);
       return;
     }
     if (widget.home != null) {
       final homePage = widget.home!.runtimeType.toString();
-      debugPrint('SplitView: Main page determined by widget.home: $homePage (route: /)');
+      assert(splitViewDebug(() => 'Main page determined by widget.home: $homePage (route: /)'));
+      splitViewTrace('MainPage homePage=$homePage source=widget.home route=/');
       SplitViewManager().setRealHomePage('/');
       return;
     }
@@ -1519,14 +1522,16 @@ class _WidgetsAppState extends State<WidgetsApp> with WidgetsBindingObserver {
       const homeRouteNames = <String>['/home', '/', '/index'];
       for (final routeName in homeRouteNames) {
         if (widget.routes!.containsKey(routeName)) {
-          debugPrint('SplitView: Main page determined by routes: $routeName');
+          assert(splitViewDebug(() => 'Main page determined by routes: $routeName'));
+          splitViewTrace('MainPage homePage=$routeName source=routes');
           SplitViewManager().setRealHomePage(routeName);
           return;
         }
       }
     }
     if (widget.initialRoute != null) {
-      debugPrint('SplitView: Main page determined by initialRoute: ${widget.initialRoute}');
+      assert(splitViewDebug(() => 'Main page determined by initialRoute: ${widget.initialRoute}'));
+      splitViewTrace('MainPage homePage=${widget.initialRoute} source=initialRoute');
       SplitViewManager().setRealHomePage(widget.initialRoute);
       return;
     }
