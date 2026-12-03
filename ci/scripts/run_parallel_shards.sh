@@ -7,7 +7,9 @@
 #
 # Strategy: keep a bounded pool of concurrent flutter test processes,
 # launching the next shard as soon as a slot frees. The queue orders heavy
-# shards first so the long poles start immediately.
+# shards first so the long poles start immediately; the medium and light
+# shards are a second wave released WAVE2_DELAY seconds after the pool
+# starts (see the queue below).
 #
 # Rationale (2026-11): wave and pool schedulers measured identical wall
 # clocks on the same job; the pool form is kept as the vehicle for
@@ -101,7 +103,8 @@ fi
 # --- Concurrent shard pool size ---
 # 18 = the 13 heavy shards (3 libraries + 4 non_material + 6 widgets)
 # plus the 5 long medium shards (tool_tests_commands, misc, analyze,
-# misc2, widget_extras). The cap must keep every long shard in the
+# misc2, widget_extras), which the second wave below releases into these
+# 5 free slots. The cap must keep every long shard in the
 # first batch: with the 23-shard layout, anything queued behind the
 # heavy wave only starts once a ~12-min heavy slot frees, which pushes
 # the wall clock back out (only <=0.6-min light shards may stay
@@ -180,6 +183,20 @@ launch_shard() {
 # extra_args optional). The coverage shards carry their lcov output paths
 # as extra_args so the per-shard lcov files can be merged into a summary
 # report after all shards finish.
+#
+# WAVE2_MARK splits the queue into two waves. Everything after the mark is
+# held back until WAVE2_DELAY seconds after the pool started: a launching
+# shard brings up its toolchain processes and then its first batch of test
+# runners, and with all 18 slots filled at once those start-ups stack into
+# the job's memory peak. Releasing the second wave later moves the medium
+# and light shards' start-up (and their test-runner population) off the
+# heavy shards' peak. The hold only applies when a first-wave shard was
+# launched (a selection that skips them all releases the second wave at
+# once), and the shard phase grows by at most WAVE2_DELAY (the wave-2
+# shards start that much later; the heavy long poles are unaffected).
+
+WAVE2_MARK="wave2"
+WAVE2_DELAY=180
 
 SHARD_QUEUE=(
     "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=1_3|--coverage --coverage-path=coverage/lcov_libraries_1_3.info"
@@ -195,6 +212,7 @@ SHARD_QUEUE=(
     "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=4_6|--coverage --coverage-path=coverage/lcov_widgets_4_6.info"
     "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=5_6|--coverage --coverage-path=coverage/lcov_widgets_5_6.info"
     "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=6_6|--coverage --coverage-path=coverage/lcov_widgets_6_6.info"
+    "$WAVE2_MARK"
     "tool_tests_commands|"
     "framework_tests|misc|"
     "analyze|"
@@ -272,7 +290,19 @@ shard_key() {
 
 launched=0
 skipped_selection=0
+pool_start=$(date +%s)
 for spec in "${SHARD_QUEUE[@]}"; do
+    if [ "$spec" = "$WAVE2_MARK" ]; then
+        if [ "$launched" -gt 0 ]; then
+            hold=$(( WAVE2_DELAY - ($(date +%s) - pool_start) ))
+            if [ "$hold" -gt 0 ]; then
+                echo "[$(date +%H:%M:%S)] second wave held for ${hold}s (WAVE2_DELAY=${WAVE2_DELAY}s since pool start)"
+                sleep "$hold"
+            fi
+            echo "[$(date +%H:%M:%S)] second wave released"
+        fi
+        continue
+    fi
     sel_key="$(shard_key "$spec")"
     if ! shard_selected "$sel_key"; then
         echo "[$(date +%H:%M:%S)] SKIP (no changed file matches upstream runIf group: $sel_key): $spec"
