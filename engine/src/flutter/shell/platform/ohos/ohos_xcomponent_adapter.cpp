@@ -77,6 +77,10 @@ bool XComponentAdapter::Export(napi_env env, napi_value exports) {
                                    &exportInstance);
   LOGD("napi_get_named_property,status = %{public}d", status);
   if (status != napi_ok) {
+    LOGW(
+        "XComponentAdapter::Export napi_get_named_property failed, "
+        "status=%{public}d",
+        status);
     return false;
   }
 
@@ -84,6 +88,8 @@ bool XComponentAdapter::Export(napi_env env, napi_value exports) {
                        reinterpret_cast<void**>(&nativeXComponent));
   LOGD("napi_unwrap,status = %{public}d", status);
   if (status != napi_ok) {
+    LOGW("XComponentAdapter::Export napi_unwrap failed, status=%{public}d",
+         status);
     return false;
   }
 
@@ -281,7 +287,7 @@ void OnSurfaceCreatedCB(OH_NativeXComponent* component, void* window) {
       XComponentAdapter::GetInstance()->xcomponentMap_mutex_);
   for (auto it : XComponentAdapter::GetInstance()->xcomponetMap_) {
     if (it.second->nativeXComponent_ == component) {
-      LOGD("OnSurfaceCreatedCB is called");
+      LOGI("OnSurfaceCreatedCB is called");
       it.second->OnSurfaceCreated(component, window);
     }
   }
@@ -627,7 +633,7 @@ void XComponentBase::ResolveSubViewRouting() {
 }
 
 void XComponentBase::AttachFlutterEngine(std::string shellholderId) {
-  LOGD(
+  LOGI(
       "XComponentManger::AttachFlutterEngine xcomponentId:%{public}s, "
       "shellholderId:%{public}s",
       id_.c_str(), shellholderId.c_str());
@@ -690,7 +696,7 @@ void XComponentBase::PreDraw(std::string shellholderId, int width, int height) {
 }
 
 void XComponentBase::DetachFlutterEngine() {
-  LOGD(
+  LOGI(
       "XComponentManger::DetachFlutterEngine xcomponentId:%{public}s, "
       "shellholderId:%{public}s",
       id_.c_str(), shellholderId_.c_str());

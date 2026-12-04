@@ -13,6 +13,7 @@
 #include <native_image/native_image.h>
 #include <native_window/external_window.h>
 #include <atomic>
+#include <string>
 
 #include "flutter/common/graphics/texture.h"
 
@@ -131,6 +132,15 @@ class OHOSExternalTexture : public flutter::Texture {
   bool CPUWaitFence(int fence_fd, uint32_t timeout);
 
   bool SetNativeWindowCPUAccess(OHNativeWindow* window, bool cpuAccess);
+
+  // Consumer-side acquire failure logging: one uniform per-occurrence
+  // line with the return code and the frame sequence numbers.
+  void RecordConsumerAcquireFailure(int ret);
+
+  // Catch-up / delayed-frame-skip acquire failures only run after a frame
+  // has already been acquired; the where context keeps the two call
+  // sites distinguishable in the log.
+  void RecordCatchupAcquireFailure(int ret, const std::string& where);
 
   void GetNewTransformBound(SkM44& transform, SkRect& bounds);
 

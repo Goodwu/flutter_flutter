@@ -15,14 +15,14 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstdint>
-#include <string>
-#include <set>
 #include <mutex>
+#include <set>
+#include <string>
+#include "flutter/display_list/geometry/dl_geometry_conversions.h"
+#include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
 #include "fml/trace_event.h"
 #include "include/core/SkM44.h"
 #include "include/core/SkMatrix.h"
-#include "flutter/display_list/geometry/dl_geometry_conversions.h"
-#include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
 
 namespace flutter {
 
@@ -98,7 +98,8 @@ OHOSExternalTexture::OHOSExternalTexture(int64_t id,
     FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindow() failed";
     return;
   }
-  FML_LOG(INFO) << "OH_NativeImage_AcquireNativeWindow() success, producer_nativewindow_ = "
+  FML_LOG(INFO) << "OH_NativeImage_AcquireNativeWindow() success, "
+                   "producer_nativewindow_ = "
                 << producer_nativewindow_;
   SetNativeWindowFrameworkType(producer_nativewindow_);
 
@@ -109,7 +110,8 @@ OHOSExternalTexture::OHOSExternalTexture(int64_t id,
   int ret = OH_NativeImage_SetOnFrameAvailableListener(native_image_source_,
                                                        frame_listener_);
   if (ret != 0) {
-    FML_LOG(ERROR) << "OH_NativeImage_SetOnFrameAvailableListener() failed, ret = " << ret;
+    FML_LOG(ERROR)
+        << "OH_NativeImage_SetOnFrameAvailableListener() failed, ret = " << ret;
   }
 
   int32_t type = 0;
@@ -265,10 +267,9 @@ void OHOSExternalTexture::MarkNewFrameAvailable() {
         now_paint_frame_seq_num_++;
         buffer = nullptr;
       } else {
-        FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindowBuffer() failed, ret = "
-                       << ret << " buffer_queue_size " << buffer_queue_size
-                       << " max_jank_frame " << max_jank_frame
-                       << " NativeImage " << native_image_source_;
+        RecordCatchupAcquireFailure(
+            ret, "frame catch-up (queue " + std::to_string(buffer_queue_size) +
+                     ", max_jank " + std::to_string(max_jank_frame) + ")");
         now_paint_frame_seq_num_ = (int64_t)now_new_frame_seq_num_;
         break;
       }
@@ -297,11 +298,15 @@ void OHOSExternalTexture::OnGrContextCreated() {
   // move SetOnFrame here to avoid MarkNewFrameAvailable being invoked when
   // rasterizer thread is in starting. Hit: MarkNewFrameAvailable will be
   // invoked in rasterizer thread.
-  FML_LOG(INFO) << "OnGrContextCreated OH_NativeImage_SetOnFrameAvailableListener() calling";
+  FML_LOG(INFO) << "OnGrContextCreated "
+                   "OH_NativeImage_SetOnFrameAvailableListener() calling";
   int ret = OH_NativeImage_SetOnFrameAvailableListener(native_image_source_,
                                                        frame_listener_);
   if (ret != 0) {
-    FML_LOG(ERROR) << "OnGrContextCreated OH_NativeImage_SetOnFrameAvailableListener() failed, ret = " << ret;
+    FML_LOG(ERROR)
+        << "OnGrContextCreated OH_NativeImage_SetOnFrameAvailableListener() "
+           "failed, ret = "
+        << ret;
   }
 }
 
@@ -314,7 +319,8 @@ void OHOSExternalTexture::OnGrContextDestroyed() {
   }
   OH_OnFrameAvailableListener listener;
   listener.context = (void*)native_image_source_;
-  listener.onFrameAvailable = &OHOSExternalTexture::DefaultOnFrameAvailableWithLock;
+  listener.onFrameAvailable =
+      &OHOSExternalTexture::DefaultOnFrameAvailableWithLock;
   {
     std::lock_guard<std::recursive_mutex> lock(g_set_mutex);
     OH_NativeImage_SetOnFrameAvailableListener(native_image_source_, listener);
@@ -343,7 +349,8 @@ uint64_t OHOSExternalTexture::GetProducerSurfaceId() {
     FML_LOG(ERROR) << "OH_NativeImage_GetSurfaceId() failed, ret = " << ret;
     return 0;
   }
-  FML_LOG(INFO) << "OH_NativeImage_GetSurfaceId() success, surfaceId = " << producer_surface_id_;
+  FML_LOG(INFO) << "OH_NativeImage_GetSurfaceId() success, surfaceId = "
+                << producer_surface_id_;
   return producer_surface_id_;
 }
 
@@ -383,9 +390,9 @@ bool OHOSExternalTexture::SetPixelMapAsProducer(
         pixelMap_native_buffer);
     if (pixelmap_buffer_ != nullptr) {
       pixelmap_native_buffer_ = pixelMap_native_buffer;
-      FML_LOG(INFO)
-          << "SetPixelMapAsProducer use direct native_buffer(without copy), pixelmap_native_buffer_ = "
-          << pixelmap_native_buffer_;
+      FML_LOG(INFO) << "SetPixelMapAsProducer use direct native_buffer(without "
+                       "copy), pixelmap_native_buffer_ = "
+                    << pixelmap_native_buffer_;
       return true;
     }
     // when creating OHNativeWindowBuffer failed, we release the OH_NativeBuffer
@@ -450,7 +457,8 @@ void OHOSExternalTexture::ReleaseWindowBuffer(OH_NativeImage* native_image,
   int ret =
       OH_NativeImage_ReleaseNativeWindowBuffer(native_image, buffer, *fence_fd);
   if (ret != 0) {
-    FML_LOG(ERROR) << "OH_NativeImage_ReleaseNativeWindowBuffer() failed, ret = " << ret;
+    FML_LOG(ERROR)
+        << "OH_NativeImage_ReleaseNativeWindowBuffer() failed, ret = " << ret;
     OH_NativeWindow_DestroyNativeWindowBuffer(buffer);
   }
   *fence_fd = -1;
@@ -465,6 +473,26 @@ SkRect OHOSExternalTexture::UpdateWindowSize(OHNativeWindowBuffer* buffer) {
   }
   return {0, 0, static_cast<float>(producer_nativewindow_width_),
           static_cast<float>(producer_nativewindow_height_)};
+}
+
+void OHOSExternalTexture::RecordConsumerAcquireFailure(int ret) {
+  FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindowBuffer() failure"
+                 << " (ret = " << ret << ", texture " << Id()
+                 << ", producer_seq=" << now_new_frame_seq_num_
+                 << ", paint_seq=" << now_paint_frame_seq_num_ << ")";
+  TRACE_EVENT2_INT("flutter", "ExternalTextureAcquireFailed", "ret", ret, "seq",
+                   static_cast<int64_t>(now_new_frame_seq_num_));
+}
+
+void OHOSExternalTexture::RecordCatchupAcquireFailure(
+    int ret,
+    const std::string& where) {
+  FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindowBuffer() failure ("
+                 << where << "): ret = " << ret << ", texture " << Id()
+                 << ", producer_seq=" << now_new_frame_seq_num_
+                 << ", paint_seq=" << now_paint_frame_seq_num_;
+  TRACE_EVENT2_INT("flutter", "ExternalTextureAcquireFailed", "ret", ret, "seq",
+                   static_cast<int64_t>(now_new_frame_seq_num_));
 }
 
 OHNativeWindowBuffer* OHOSExternalTexture::GetConsumerNativeBuffer(
@@ -485,7 +513,7 @@ OHNativeWindowBuffer* OHOSExternalTexture::GetConsumerNativeBuffer(
   if ((now_nw_buffer == nullptr && size_change_buffer_ == nullptr) ||
       ret != 0) {
     // buffer_queue is empty.
-    FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindowBuffer() failed or buffer is null, ret = " << ret;
+    RecordConsumerAcquireFailure(ret);
     now_paint_frame_seq_num_ = (int64_t)now_new_frame_seq_num_;
     return nullptr;
   }
@@ -565,7 +593,7 @@ OHNativeWindowBuffer* OHOSExternalTexture::GetConsumerNativeBuffer(
       now_nw_buffer = nw_buffer;
       now_paint_frame_seq_num_++;
     } else {
-      FML_LOG(ERROR) << "OH_NativeImage_AcquireNativeWindowBuffer() failed in skip delayed frame, ret = " << ret;
+      RecordCatchupAcquireFailure(ret, "delayed-frame skip");
       now_paint_frame_seq_num_ = (int64_t)now_new_frame_seq_num_;
       break;
     }
@@ -680,7 +708,10 @@ bool OHOSExternalTexture::SetExternalNativeImage(OH_NativeImage* native_image) {
   int ret =
       OH_NativeImage_SetOnFrameAvailableListener(native_image, frame_listener_);
   if (ret != 0) {
-    FML_LOG(ERROR) << "SetExternalNativeImage OH_NativeImage_SetOnFrameAvailableListener() failed, ret = " << ret;
+    FML_LOG(ERROR)
+        << "SetExternalNativeImage "
+           "OH_NativeImage_SetOnFrameAvailableListener() failed, ret = "
+        << ret;
     return false;
   }
   // Clean all buffers in the bufferqueue to get correct frame_seq_num.
@@ -741,7 +772,9 @@ uint64_t OHOSExternalTexture::Reset(bool need_surfaceId) {
     if (ret != 0) {
       OH_NativeImage_Destroy(&native_image_source_);
       native_image_source_ = nullptr;
-      FML_LOG(ERROR) << "Reset: OH_NativeImage_SetOnFrameAvailableListener() failed, ret = " << ret;
+      FML_LOG(ERROR) << "Reset: OH_NativeImage_SetOnFrameAvailableListener() "
+                        "failed, ret = "
+                     << ret;
       return 0;
     }
     uint64_t surface_id = 0;
@@ -777,7 +810,8 @@ bool OHOSExternalTexture::CreatePixelMapBuffer(int width,
   pixelmap_buffer_ =
       OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(native_buffer);
   if (pixelmap_buffer_ == nullptr) {
-    FML_LOG(ERROR) << "OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer() failed";
+    FML_LOG(ERROR)
+        << "OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer() failed";
     OH_NativeBuffer_Unreference(native_buffer);
     return false;
   }
@@ -790,17 +824,21 @@ void OHOSExternalTexture::DestroyPixelMapBuffer() {
     OH_NativeWindow_DestroyNativeWindowBuffer(pixelmap_buffer_);
   }
   if (pixelmap_native_buffer_ != nullptr) {
-    FML_LOG(INFO) << "OH_NativeBuffer_Unreference() calling, pixelmap_native_buffer_ = " << pixelmap_native_buffer_;
+    FML_LOG(INFO)
+        << "OH_NativeBuffer_Unreference() calling, pixelmap_native_buffer_ = "
+        << pixelmap_native_buffer_;
     OH_NativeBuffer_Unreference(pixelmap_native_buffer_);
   }
   pixelmap_buffer_ = nullptr;
   pixelmap_native_buffer_ = nullptr;
 }
 
-void OHOSExternalTexture::RemoveFromExternalTextureSet(OH_NativeImage* native_image) {
+void OHOSExternalTexture::RemoveFromExternalTextureSet(
+    OH_NativeImage* native_image) {
   std::lock_guard<std::recursive_mutex> lock(g_set_mutex);
   uint64_t ptexture_id = reinterpret_cast<uint64_t>(native_image);
-  if (g_external_texture_set.find(ptexture_id) != g_external_texture_set.end()) {
+  if (g_external_texture_set.find(ptexture_id) !=
+      g_external_texture_set.end()) {
     g_external_texture_set.erase(ptexture_id);
   }
 }
@@ -819,7 +857,8 @@ void OHOSExternalTexture::DestroyNativeImageSource() {
       size_change_buffer_ = nullptr;
       size_change_buffer_fence_fd_ = -1;
     }
-    FML_LOG(INFO) << "OH_NativeImage_Destroy() calling, native_image_source_ = " << native_image_source_;
+    FML_LOG(INFO) << "OH_NativeImage_Destroy() calling, native_image_source_ = "
+                  << native_image_source_;
 
     if (!source_is_external_) {
       OH_NativeImage_UnsetOnFrameAvailableListener(native_image_source_);
@@ -848,10 +887,12 @@ void OHOSExternalTexture::DestroyNativeImageSource() {
   now_new_frame_seq_num_ = 0;
 }
 
-void OHOSExternalTexture::DefaultOnFrameAvailableWithLock(void* native_image_ptr) {
+void OHOSExternalTexture::DefaultOnFrameAvailableWithLock(
+    void* native_image_ptr) {
   std::lock_guard<std::recursive_mutex> lock(g_set_mutex);
   uint64_t ptexture_id = reinterpret_cast<uint64_t>(native_image_ptr);
-  if (g_external_texture_set.find(ptexture_id) == g_external_texture_set.end()) {
+  if (g_external_texture_set.find(ptexture_id) ==
+      g_external_texture_set.end()) {
     FML_LOG(INFO) << "native_image_source is released";
     return;
   }
@@ -865,7 +906,8 @@ void OHOSExternalTexture::DefaultOnFrameAvailable(void* native_image_ptr) {
   int ret = OH_NativeImage_AcquireNativeWindowBuffer(native_image, &buffer,
                                                      &fence_fd);
   if (buffer != nullptr && ret == 0) {
-    FML_LOG(INFO) << "direct release one frame: no consumer, buffer = " << buffer;
+    FML_LOG(INFO) << "direct release one frame: no consumer, buffer = "
+                  << buffer;
     ReleaseWindowBuffer(native_image, buffer, &fence_fd);
   }
 }
@@ -1124,7 +1166,8 @@ bool OHOSExternalTexture::GetWindowBufferConfig(
   OH_NativeBuffer* native_buffer = nullptr;
   int ret = OH_NativeBuffer_FromNativeWindowBuffer(buffer, &native_buffer);
   if (ret != 0 || native_buffer == nullptr) {
-    FML_LOG(ERROR) << "OH_NativeBuffer_FromNativeWindowBuffer() failed, ret = " << ret;
+    FML_LOG(ERROR) << "OH_NativeBuffer_FromNativeWindowBuffer() failed, ret = "
+                   << ret;
     return false;
   }
 
