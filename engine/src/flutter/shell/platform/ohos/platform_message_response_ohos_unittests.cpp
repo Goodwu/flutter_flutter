@@ -16,6 +16,7 @@
 #include "flutter/fml/message_loop.h"
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_napi_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "gtest/gtest.h"
 
 namespace flutter {
@@ -30,7 +31,7 @@ class PlatformMessageResponseOHOSTest : public ::testing::Test {
   void SetUp() override {
     StubNapiReset();
     saved_env_ = PlatformViewOHOSNapi::env_;
-    PlatformViewOHOSNapi::env_ = reinterpret_cast<napi_env>(0xF00D);
+    PlatformViewOHOSNapi::env_ = FakeHandle<napi_env>::get();
     fml::MessageLoop::EnsureInitializedForCurrentThread();
     runner_ = fml::MessageLoop::GetCurrent().GetTaskRunner();
   }

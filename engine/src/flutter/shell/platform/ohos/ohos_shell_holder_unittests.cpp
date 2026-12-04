@@ -23,6 +23,7 @@
 #include "flutter/fml/log_settings.h"
 #include "flutter/fml/message_loop.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 
 #include "flutter/lib/ui/semantics/semantics_node.h"
@@ -445,8 +446,7 @@ TEST(OHOSShellHolder, ExecuteActionMapsArkuiActionsOffPlatformThread) {
     int32_t result = ARKUI_ACCESSIBILITY_NATIVE_RESULT_FAILED;
     std::thread worker([&] {
       result = holder->ExecuteAction(
-          1, action,
-          reinterpret_cast<ArkUI_AccessibilityActionArguments*>(0x1));
+          1, action, FakeHandle<ArkUI_AccessibilityActionArguments*>::get());
     });
     worker.join();
     EXPECT_EQ(result, ARKUI_ACCESSIBILITY_NATIVE_RESULT_SUCCESSFUL);

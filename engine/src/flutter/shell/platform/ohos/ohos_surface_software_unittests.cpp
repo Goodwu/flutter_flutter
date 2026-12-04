@@ -14,6 +14,7 @@
 #include "flutter/shell/platform/ohos/context/ohos_context.h"
 #include "flutter/shell/platform/ohos/ohos_surface_software.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "flutter/shell/platform/ohos/types.h"
 #include "third_party/skia/include/core/SkSurface.h"
@@ -32,8 +33,7 @@ std::shared_ptr<OHOSContext> MakeSoftwareContext() {
   return std::make_shared<OHOSContext>(OHOSRenderingAPI::kSoftware);
 }
 
-OHNativeWindow* const kFakeWindowHandle =
-    reinterpret_cast<OHNativeWindow*>(0x2000);
+OHNativeWindow* const kFakeWindowHandle = FakeHandle<OHNativeWindow*>::get();
 
 fml::RefPtr<OHOSNativeWindow> MakeWindow(OHNativeWindow* handle) {
   return fml::MakeRefCounted<OHOSNativeWindow>(handle);

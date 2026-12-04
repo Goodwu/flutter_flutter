@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 #include "multimedia/image_framework/image/pixelmap_native.h"
 #include "multimedia/image_framework/image_pixel_map_mdk.h"
@@ -149,7 +150,7 @@ extern "C" {
 
 OH_NativeVSync* __wrap_OH_NativeVSync_Create(const char* /*name*/,
                                              unsigned int /*length*/) {
-  return reinterpret_cast<OH_NativeVSync*>(0x1234);
+  return flutter::testing::FakeHandle<OH_NativeVSync*>::get();
 }
 
 void __wrap_OH_NativeVSync_Destroy(OH_NativeVSync* /*nativeVsync*/) {}

@@ -44,6 +44,7 @@
 #include "flutter/shell/platform/ohos/platform_message_handler_ohos.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
 
 namespace flutter {
@@ -152,8 +153,8 @@ class TestViewHandle {
   std::unique_ptr<OHOSShellHolder> holder_;
 };
 
-OHNativeWindow* const kPvUtHandleA = reinterpret_cast<OHNativeWindow*>(0x5000);
-OHNativeWindow* const kPvUtHandleB = reinterpret_cast<OHNativeWindow*>(0x5100);
+OHNativeWindow* const kPvUtHandleA = FakeHandle<OHNativeWindow*, 1>::get();
+OHNativeWindow* const kPvUtHandleB = FakeHandle<OHNativeWindow*, 2>::get();
 
 // View ids used to key secondary_surfaces_ in the sub-view tests below.
 constexpr int64_t kPvUtResizeViewId = 7;
@@ -578,7 +579,7 @@ class WbFakeTexture : public OHOSExternalTexture {
   std::atomic<int> mark_new_frame_calls_{0};
 };
 
-OHNativeWindow* const kWbHandleA = reinterpret_cast<OHNativeWindow*>(0x6000);
+OHNativeWindow* const kWbHandleA = FakeHandle<OHNativeWindow*>::get();
 
 std::vector<OH_NativeImage*>& WbRegistryImages() {
   return g_wb_ut_registry_images;
@@ -2097,8 +2098,8 @@ TEST_F(PlatformViewOHOSWbTest, BackgroundPixelMapPaths) {
   }
   EXPECT_EQ(delegate().schedule_frame_count(), frames);
   view()->SetExternalTextureBackGroundPixelMap(
-      kId, reinterpret_cast<NativePixelMap*>(0x999),
-      reinterpret_cast<OH_NativeBuffer*>(0x998));
+      kId, FakeHandle<NativePixelMap*>::get(),
+      FakeHandle<OH_NativeBuffer*>::get());
   EXPECT_EQ(delegate().schedule_frame_count(), frames + 1);
   FlushTasks();
   view()->all_external_texture_.erase(kId);
@@ -2111,8 +2112,8 @@ TEST_F(PlatformViewOHOSWbTest, SetExternalNativeImageResult) {
   view()->all_external_texture_[kId] = texture;
 
   EXPECT_FALSE(view()->SetExternalNativeImage(kId, nullptr));
-  EXPECT_TRUE(view()->SetExternalNativeImage(
-      kId, reinterpret_cast<OH_NativeImage*>(0x777)));
+  EXPECT_TRUE(
+      view()->SetExternalNativeImage(kId, FakeHandle<OH_NativeImage*>::get()));
   FlushTasks();
   view()->all_external_texture_.erase(kId);
 }
@@ -2222,8 +2223,8 @@ TEST_F(PlatformViewOHOSWbTest, RegisterByPixelMapSchedulesOnSuccess) {
   auto saved = view()->ohos_context_;
   view()->ohos_context_ = gl_context;
   view()->RegisterExternalTextureByPixelMap(
-      82, reinterpret_cast<NativePixelMap*>(0x999),
-      reinterpret_cast<OH_NativeBuffer*>(0x998));
+      82, FakeHandle<NativePixelMap*>::get(),
+      FakeHandle<OH_NativeBuffer*>::get());
   view()->ohos_context_ = saved;
   FlushTasks();
   EXPECT_EQ(delegate().schedule_frame_count(), frames + 1);

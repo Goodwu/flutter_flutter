@@ -9,6 +9,7 @@
 #include <new>
 #include <string>
 #include <vector>
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "napi/native_api.h"
 
 namespace {
@@ -719,7 +720,7 @@ napi_status napi_queue_async_work_with_qos(napi_env /*env*/,
 extern "C" napi_status napi_open_handle_scope(napi_env env,
                                               napi_handle_scope* result) {
   if (result) {
-    *result = reinterpret_cast<napi_handle_scope>(0x1);
+    *result = flutter::testing::FakeHandle<napi_handle_scope>::get();
   }
   return napi_ok;
 }
@@ -736,7 +737,7 @@ extern "C" napi_status napi_create_object(napi_env env, napi_value* result) {
   if (result == nullptr) {
     return napi_invalid_arg;
   }
-  *result = reinterpret_cast<napi_value>(0x6);
+  *result = flutter::testing::FakeHandle<napi_value, 5>::get();
   return napi_ok;
 }
 
@@ -747,7 +748,7 @@ extern "C" napi_status napi_create_array(napi_env env, napi_value* result) {
     return s;
   }
   if (result) {
-    *result = reinterpret_cast<napi_value>(0x2);
+    *result = flutter::testing::FakeHandle<napi_value, 1>::get();
   }
   return napi_ok;
 }
@@ -772,7 +773,7 @@ extern "C" napi_status napi_create_string_utf8(napi_env env,
     g_recorded_strings.emplace_back(str);
   }
   if (result) {
-    *result = reinterpret_cast<napi_value>(0x3);
+    *result = flutter::testing::FakeHandle<napi_value, 2>::get();
   }
   return napi_ok;
 }
@@ -803,7 +804,7 @@ extern "C" napi_status napi_get_reference_value(napi_env env,
     return s;
   }
   if (result) {
-    *result = reinterpret_cast<napi_value>(0x4);
+    *result = flutter::testing::FakeHandle<napi_value, 3>::get();
   }
   return napi_ok;
 }
@@ -818,7 +819,7 @@ extern "C" napi_status napi_get_named_property(napi_env env,
     return s;
   }
   if (result) {
-    *result = reinterpret_cast<napi_value>(0x5);
+    *result = flutter::testing::FakeHandle<napi_value, 4>::get();
   }
   return napi_ok;
 }

@@ -19,6 +19,7 @@
 #include "flutter/shell/platform/ohos/ohos_touch_processor.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_napi_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace flutter {
 namespace testing {
@@ -633,8 +634,7 @@ TEST(OhosTouchProcessorTest, HandleAxisEventReturnsOnLowApiVersion) {
   processor.apiVersion_ = 10;
   // event is non-null (dummy pointer) but should still early-return
   // because apiVersion_ < 15
-  processor.HandleAxisEvent(0, nullptr,
-                            reinterpret_cast<ArkUI_UIInputEvent*>(0x1));
+  processor.HandleAxisEvent(0, nullptr, FakeHandle<ArkUI_UIInputEvent*>::get());
   SUCCEED();
 }
 
@@ -660,11 +660,11 @@ TEST(OhosTouchProcessorTest, PlatformViewOnAxisEventReturnsOnLowApiVersion) {
   processor.apiVersion_ = 10;
   {
     fml::ScopedSetLogSettings loud({fml::kLogInfo});
-    processor.PlatformViewOnAxisEvent(
-        0, reinterpret_cast<ArkUI_UIInputEvent*>(0x1), 0.0);
+    processor.PlatformViewOnAxisEvent(0, FakeHandle<ArkUI_UIInputEvent*>::get(),
+                                      0.0);
   }
-  processor.PlatformViewOnAxisEvent(
-      0, reinterpret_cast<ArkUI_UIInputEvent*>(0x1), 0.0);
+  processor.PlatformViewOnAxisEvent(0, FakeHandle<ArkUI_UIInputEvent*>::get(),
+                                    0.0);
   SUCCEED();
 }
 
@@ -694,11 +694,9 @@ TEST(OhosTouchProcessorTest,
   OhosTouchProcessor processor;
   processor.apiVersion_ = 10;
   // First call sets warned = true (may already be true from prior tests)
-  processor.HandleAxisEvent(0, nullptr,
-                            reinterpret_cast<ArkUI_UIInputEvent*>(0x1));
+  processor.HandleAxisEvent(0, nullptr, FakeHandle<ArkUI_UIInputEvent*>::get());
   // Second call hits !warned == false branch
-  processor.HandleAxisEvent(0, nullptr,
-                            reinterpret_cast<ArkUI_UIInputEvent*>(0x2));
+  processor.HandleAxisEvent(0, nullptr, FakeHandle<ArkUI_UIInputEvent*>::get());
   SUCCEED();
 }
 
@@ -986,7 +984,7 @@ TEST(OhosTouchProcessorTest, HandleAxisEventMouseScrollWithShellHolder) {
   // dynamicGetModifierKeyStates_ is nullptr → errorCode = 0, keys = 0
   // → no Ctrl → HandleScrollEvent
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleAxisEvent(shell_id, nullptr, event);
 
   g_stub_modifier_keys = ARKUI_MODIFIER_KEY_CTRL;
@@ -1008,7 +1006,7 @@ TEST(OhosTouchProcessorTest, HandleAxisEventMouseCtrlScrollWithShellHolder) {
   g_stub_modifier_error = 0;
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_DOWN;
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleAxisEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedScale_, 1.0f);
 }
@@ -1025,7 +1023,7 @@ TEST(OhosTouchProcessorTest, HandleAxisEventTouchpadPanZoomWithShellHolder) {
   // Set stub to return touchpad tool type (not mouse)
   g_stub_tool_type = UI_INPUT_EVENT_TOOL_TYPE_TOUCHPAD;
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleAxisEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1042,7 +1040,7 @@ TEST(OhosTouchProcessorTest, HandleAxisEventFingerToolTypeWithShellHolder) {
   // Set stub to return finger tool type (not mouse)
   g_stub_tool_type = UI_INPUT_EVENT_TOOL_TYPE_FINGER;
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleAxisEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1061,7 +1059,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventNullDynamicPtrsFallback) {
   processor.dynamicGetModifierKeyStates_ = nullptr;
 
   g_stub_tool_type = UI_INPUT_EVENT_TOOL_TYPE_MOUSE;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   processor.HandleScrollEvent(shell_id, nullptr, event);
@@ -1079,7 +1077,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventCancelActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1094,7 +1092,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventDownActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_DOWN;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedScale_, 1.0f);
 
@@ -1114,7 +1112,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventMoveActionWithShellHolder) {
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_MOVE;
   g_stub_vertical_axis_value = -1.0;  // negative → ZOOM_IN
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedScale_, 10.0f / 8.0f);
 }
@@ -1131,7 +1129,7 @@ TEST(OhosTouchProcessorTest,
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_MOVE;
   g_stub_vertical_axis_value = 1.0;  // positive → ZOOM_OUT
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedScale_, 8.0f / 10.0f);
 }
@@ -1146,7 +1144,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventUpActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_UP;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   const float scale_before = processor.accumulatedScale_;
   processor.HandleScaleEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedScale_, scale_before);
@@ -1162,7 +1160,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventDefaultActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = 999;  // default case
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   {
     fml::ScopedSetLogSettings quiet({fml::kLogFatal});
@@ -1180,7 +1178,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventApi20PlusWithOnAxisEvent) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1197,7 +1195,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventCancelActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1212,7 +1210,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventDownActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_DOWN;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedPanX_, 0.0f);
   EXPECT_FLOAT_EQ(processor.accumulatedPanY_, 0.0f);
@@ -1234,7 +1232,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventMoveActionWithShellHolder) {
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_MOVE;
   g_stub_horizontal_axis_value = 5.0;
   g_stub_vertical_axis_value = 10.0;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   EXPECT_FLOAT_EQ(processor.accumulatedPanX_, -5.0f);
   EXPECT_FLOAT_EQ(processor.accumulatedPanY_, -10.0f);
@@ -1250,7 +1248,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventUpActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_UP;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1265,7 +1263,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventDefaultActionWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = 999;  // default case
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   {
     fml::ScopedSetLogSettings quiet({fml::kLogFatal});
@@ -1283,7 +1281,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventZeroScaleWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_pinch_scale_value = 0.0;  // triggers default scale 1.0
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1298,7 +1296,7 @@ TEST(OhosTouchProcessorTest, HandlePanZooomEventApi20PlusWithOnAxisEvent) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1316,7 +1314,7 @@ TEST(OhosTouchProcessorTest, HandleScrollEventWithShellHolder) {
 
   g_stub_vertical_axis_value = 10.0;
   g_stub_horizontal_axis_value = 5.0;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScrollEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1330,7 +1328,7 @@ TEST(OhosTouchProcessorTest, HandleScrollEventLowApiVersionWithShellHolder) {
   processor.apiVersion_ = 10;  // < 20 → PlatformViewOnAxisEvent early return
   NULL_OUT_DYNAMIC_PTRS(processor)
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScrollEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1523,7 +1521,7 @@ TEST(OhosTouchProcessorTest, PlatformViewOnAxisEventWithShellHolder) {
   processor.apiVersion_ = 20;  // >= 20 to skip early return
   NULL_OUT_DYNAMIC_PTRS(processor)
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.PlatformViewOnAxisEvent(shell_id, event, 10.0);
   SUCCEED();
 }
@@ -1722,7 +1720,7 @@ TEST(OhosTouchProcessorTest, HandleScaleEventDeviceIdMinusOneWithShellHolder) {
 
   g_stub_device_id = -1;  // triggers default device ID path
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScaleEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1739,7 +1737,7 @@ TEST(OhosTouchProcessorTest,
 
   g_stub_device_id = -1;
   g_stub_axis_action = UI_TOUCH_EVENT_ACTION_CANCEL;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandlePanZooomEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1754,7 +1752,7 @@ TEST(OhosTouchProcessorTest, HandleScrollEventDeviceIdMinusOneWithShellHolder) {
   NULL_OUT_DYNAMIC_PTRS(processor)
 
   g_stub_device_id = -1;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
   processor.HandleScrollEvent(shell_id, nullptr, event);
   SUCCEED();
 }
@@ -1864,7 +1862,7 @@ TEST(OhosTouchProcessorTest, HandleScrollEventDensityFallback) {
 
   g_stub_vertical_axis_value = 10.0;
   g_stub_horizontal_axis_value = 5.0;
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
 
   double saved = PlatformViewOHOSNapi::display_density_pixels;
   PlatformViewOHOSNapi::display_density_pixels = 0.0;
@@ -1920,7 +1918,7 @@ TEST(OhosTouchProcessorTest, LogSeverityReplayRemainingEdges) {
     processor.HandleAxisEvent(0, nullptr, nullptr);
     processor.apiVersion_ = 10;
     processor.HandleAxisEvent(0, nullptr,
-                              reinterpret_cast<ArkUI_UIInputEvent*>(0x2));
+                              FakeHandle<ArkUI_UIInputEvent*>::get());
 
     std::unique_ptr<OHOSShellHolder> holder;
     int64_t shell_id = CreateShellHolderForTest(holder);
@@ -1937,8 +1935,8 @@ TEST(OhosTouchProcessorTest, LogSeverityReplayRemainingEdges) {
     EXPECT_NO_FATAL_FAILURE(processor.PlatformViewOnTouchEvent(
         shell_id, OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER, nullptr, &touchEvent));
     processor.apiVersion_ = 10;
-    processor.PlatformViewOnAxisEvent(
-        0, reinterpret_cast<ArkUI_UIInputEvent*>(0x1), 0.0);
+    processor.PlatformViewOnAxisEvent(0, FakeHandle<ArkUI_UIInputEvent*>::get(),
+                                      0.0);
   }
 }
 
@@ -1998,7 +1996,7 @@ class ScopedNapiStringRecorder {
 class ScopedNapiEnv {
  public:
   ScopedNapiEnv() : saved_(PlatformViewOHOSNapi::env_) {
-    PlatformViewOHOSNapi::env_ = reinterpret_cast<napi_env>(0xF00D);
+    PlatformViewOHOSNapi::env_ = FakeHandle<napi_env>::get();
   }
   ~ScopedNapiEnv() { PlatformViewOHOSNapi::env_ = saved_; }
 
@@ -2251,7 +2249,7 @@ TEST(OhosTouchProcessorTest,
 
   // Stubbed pointer coordinates: x/windowX/displayX = 100,
   // y/windowY/displayY = 200 (defaults reset by StubStateResetter).
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
 
   ScopedNapiEnv env_guard;
   ScopedNapiStringRecorder recorder;
@@ -2286,7 +2284,7 @@ TEST(OhosTouchProcessorTest,
 
   g_stub_vertical_axis_value = -2.5;  // zoom delta, not a coordinate.
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
 
   ScopedNapiEnv env_guard;
   ScopedNapiStringRecorder recorder;
@@ -2323,7 +2321,7 @@ TEST(OhosTouchProcessorTest,
 
   g_stub_vertical_axis_value = -2.5;  // pan/scroll delta, not a coordinate.
 
-  auto* event = reinterpret_cast<ArkUI_UIInputEvent*>(0x1);
+  auto* event = FakeHandle<ArkUI_UIInputEvent*>::get();
 
   ScopedNapiEnv env_guard;
   ScopedNapiStringRecorder recorder;

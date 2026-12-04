@@ -19,6 +19,7 @@
 #define private public
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
 #include "flutter/shell/platform/ohos/ohos_shell_holder.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #undef private
 
 #include <gtest/gtest.h>
@@ -69,8 +70,7 @@ void* InsertWindow(OHOSWindowController* controller,
                    const RegularWindowCreationRequest& request =
                        RegularWindowCreationRequest{}) {
   void* handle = OHOSWindowController::HandleForViewId(view_id);
-  controller->windows_[handle] =
-      std::make_unique<OHOSWindow>(view_id, request);
+  controller->windows_[handle] = std::make_unique<OHOSWindow>(view_id, request);
   return handle;
 }
 
@@ -79,8 +79,7 @@ void* InsertWindow(OHOSWindowController* controller,
                    int64_t view_id,
                    const TooltipWindowCreationRequest& request) {
   void* handle = OHOSWindowController::HandleForViewId(view_id);
-  controller->windows_[handle] =
-      std::make_unique<OHOSWindow>(view_id, request);
+  controller->windows_[handle] = std::make_unique<OHOSWindow>(view_id, request);
   return handle;
 }
 
@@ -120,13 +119,12 @@ struct PositionerConfig {
 PositionerConfig* g_positioner = nullptr;
 
 WindowRect* OnGetWindowPosition(const WindowSize& child_size,
-                                       const WindowRect& parent_rect,
-                                       const WindowRect& output_rect) {
+                                const WindowRect& parent_rect,
+                                const WindowRect& output_rect) {
   if (g_positioner == nullptr || g_positioner->return_null) {
     return nullptr;
   }
-  WindowRect* out =
-      static_cast<WindowRect*>(malloc(sizeof(WindowRect)));
+  WindowRect* out = static_cast<WindowRect*>(malloc(sizeof(WindowRect)));
   *out = g_positioner->rect;
   return out;
 }
@@ -233,9 +231,8 @@ TEST_F(OHOSWindowControllerTest, ForWindowHandleHitAndMiss) {
   void* handle = controller_->GetHandleForView(0);
   ASSERT_NE(handle, nullptr);
   EXPECT_EQ(OHOSWindowController::ForWindowHandle(handle), controller_);
-  EXPECT_EQ(
-      OHOSWindowController::ForWindowHandle(reinterpret_cast<void*>(0x1234)),
-      nullptr);
+  EXPECT_EQ(OHOSWindowController::ForWindowHandle(FakeHandle<void*>::get()),
+            nullptr);
 }
 
 TEST_F(OHOSWindowControllerTest, AllocateViewIdIsMonotonicAndNeverZero) {
@@ -305,7 +302,7 @@ TEST_F(OHOSWindowControllerTest, TooltipAndPopupCreationFailWithoutEngine) {
 // ---------------------------------------------------------------------------
 
 TEST_F(OHOSWindowControllerTest, DestroyWindowUnknownHandleWarns) {
-  controller_->DestroyWindow(reinterpret_cast<void*>(0xdead));
+  controller_->DestroyWindow(FakeHandle<void*>::get());
   EXPECT_EQ(controller_->GetHandleForView(99), nullptr);
 }
 
@@ -358,8 +355,7 @@ TEST_F(OHOSWindowControllerTest, GetContentSizeFallsBackToRequestSize) {
   EXPECT_EQ(size.height, 480.0);
 
   // Unknown window -> zero.
-  WindowSize zero =
-      controller_->GetContentSize(reinterpret_cast<void*>(0x123));
+  WindowSize zero = controller_->GetContentSize(FakeHandle<void*>::get());
   EXPECT_EQ(zero.width, 0.0);
   EXPECT_EQ(zero.height, 0.0);
 }
@@ -461,7 +457,7 @@ TEST_F(OHOSWindowControllerTest, NotifyListenersHitAndMiss) {
   controller_->NotifyListeners(handle);
   EXPECT_EQ(counters.notify, 1);
   // Unknown window -> no-op.
-  controller_->NotifyListeners(reinterpret_cast<void*>(0x123));
+  controller_->NotifyListeners(FakeHandle<void*>::get());
   EXPECT_EQ(counters.notify, 1);
   g_counters = nullptr;
 }
@@ -612,7 +608,7 @@ TEST_F(OHOSWindowControllerTest, FfiGetHandleAndDestroyGuards) {
   // Unknown view -> null handle.
   EXPECT_EQ(InternalFlutter_Window_GetHandle(0, 999), nullptr);
   // Destroy of an unknown handle is a no-op warning.
-  InternalFlutter_Window_Destroy(0, reinterpret_cast<void*>(0x1234));
+  InternalFlutter_Window_Destroy(0, FakeHandle<void*>::get());
 }
 
 TEST_F(OHOSWindowControllerTest, FfiGetContentSize) {
@@ -628,7 +624,7 @@ TEST_F(OHOSWindowControllerTest, FfiGetContentSize) {
   EXPECT_EQ(size.height, 480.0);
   // Unknown window -> zeros.
   WindowSize zero =
-      InternalFlutter_Window_GetContentSize(reinterpret_cast<void*>(0x999));
+      InternalFlutter_Window_GetContentSize(FakeHandle<void*>::get());
   EXPECT_EQ(zero.width, 0.0);
   EXPECT_EQ(zero.height, 0.0);
 }
@@ -856,7 +852,7 @@ TEST_F(OHOSWindowControllerTest, GetTitleTruncationKeepsWholeCodepoints) {
 
 TEST_F(OHOSWindowControllerTest, ControllerStateMutationsNoCrash) {
   holder_->napi_facade_ = std::make_shared<PlatformViewOHOSNapi>(nullptr);
-  PlatformViewOHOSNapi::env_ = reinterpret_cast<napi_env>(0xF00D);
+  PlatformViewOHOSNapi::env_ = FakeHandle<napi_env>::get();
   void* handle = InsertWindow(controller_, 5);
   WindowSize size{100.0, 80.0};
   controller_->SetContentSize(handle, size);
@@ -901,7 +897,7 @@ TEST_F(OHOSWindowControllerTest, GetTitleCapacityOneWritesEmpty) {
 
 TEST_F(OHOSWindowControllerTest, DestroyImplicitWithFacadeCallsExit) {
   holder_->napi_facade_ = std::make_shared<PlatformViewOHOSNapi>(nullptr);
-  PlatformViewOHOSNapi::env_ = reinterpret_cast<napi_env>(0xF00D);
+  PlatformViewOHOSNapi::env_ = FakeHandle<napi_env>::get();
   auto request = MakeRegularRequest();
   EXPECT_EQ(controller_->CreateRegularWindow(&request), 0);
   void* handle = controller_->GetHandleForView(0);
@@ -912,7 +908,7 @@ TEST_F(OHOSWindowControllerTest, DestroyImplicitWithFacadeCallsExit) {
 
 TEST_F(OHOSWindowControllerTest, OnPreEngineRestartDestroysHostsWhenFacadeSet) {
   holder_->napi_facade_ = std::make_shared<PlatformViewOHOSNapi>(nullptr);
-  PlatformViewOHOSNapi::env_ = reinterpret_cast<napi_env>(0xF00D);
+  PlatformViewOHOSNapi::env_ = FakeHandle<napi_env>::get();
   auto request = MakeRegularRequest();
   EXPECT_EQ(controller_->CreateRegularWindow(&request), 0);
   InsertWindow(controller_, 5);
@@ -935,7 +931,7 @@ TEST_F(OHOSWindowControllerTest, FfiOpsRejectedWhenNoUniqueController) {
   auto popup = MakePopupRequest();
   EXPECT_EQ(InternalFlutter_WindowController_CreatePopupWindow(99, &popup),
             OHOSWindowController::kCreateWindowFailedViewId);
-  void* unknown = reinterpret_cast<void*>(0xABCD);
+  void* unknown = FakeHandle<void*>::get();
   InternalFlutter_Window_Destroy(99, unknown);
   WindowSize got = InternalFlutter_Window_GetContentSize(unknown);
   EXPECT_EQ(got.width, 0.0);
@@ -960,7 +956,7 @@ TEST_F(OHOSWindowControllerTest, FfiSetContentSizeWithSizeForwards) {
 TEST_F(OHOSWindowControllerTest, LogThresholdCoversWarnAndErrorSkip) {
   {
     fml::ScopedSetLogSettings quiet({fml::kLogFatal});
-    controller_->DestroyWindow(reinterpret_cast<void*>(0xdead));
+    controller_->DestroyWindow(FakeHandle<void*>::get());
     auto tooltip = MakeTooltipRequest();
     EXPECT_EQ(controller_->CreateTooltipWindow(&tooltip),
               OHOSWindowController::kCreateWindowFailedViewId);

@@ -21,6 +21,7 @@
 #include "flutter/fml/log_settings.h"
 #include "flutter/fml/platform/ohos/dynamic_library_loader.h"
 #include "flutter/lib/ui/painting/image_generator.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 
@@ -306,7 +307,7 @@ TEST_F(OHOSImageGeneratorTest, PixelMapWithNullHandleStaysInvalid) {
 
 TEST_F(OHOSImageGeneratorTest, PixelMapIsValidRequiresNonZeroSize) {
   OHOSImageGenerator::PixelMapOHOS pixelmap(nullptr, IMAGE_ALLOCATOR_TYPE_AUTO);
-  pixelmap.pixelmap_ = reinterpret_cast<OH_PixelmapNative*>(0x1);
+  pixelmap.pixelmap_ = FakeHandle<OH_PixelmapNative*>::get();
   pixelmap.width_ = 0;
   pixelmap.height_ = 1;
   EXPECT_FALSE(pixelmap.IsValid());
@@ -632,7 +633,7 @@ TEST_F(OHOSImageGeneratorTest, DmaHelpersRejectInvalidInput) {
   }
   EXPECT_FALSE(generator->IsValidDmaPixelMap(nullptr, SkISize::Make(2, 2)));
   EXPECT_FALSE(generator->IsValidDmaPixelMap(pixelmap, SkISize::Make(2, 2)));
-  pixelmap->pixelmap_ = reinterpret_cast<OH_PixelmapNative*>(0x1);
+  pixelmap->pixelmap_ = FakeHandle<OH_PixelmapNative*>::get();
   pixelmap->width_ = 2;
   pixelmap->height_ = 2;
   pixelmap->allocator_type_ = IMAGE_ALLOCATOR_TYPE_AUTO;

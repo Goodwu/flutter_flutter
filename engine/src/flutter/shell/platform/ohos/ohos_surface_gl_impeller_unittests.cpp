@@ -30,6 +30,7 @@
 #include "flutter/shell/gpu/gpu_surface_gl_delegate.h"
 #include "flutter/shell/platform/ohos/context/ohos_context.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "impeller/toolkit/egl/context.h"
 #include "impeller/toolkit/egl/surface.h"
 
@@ -46,12 +47,11 @@ namespace flutter {
 namespace testing {
 namespace fake_egl {
 
-const EGLDisplay kFakeDisplay = reinterpret_cast<EGLDisplay>(0x9001);
-const EGLConfig kFakeConfig = reinterpret_cast<EGLConfig>(0x9002);
-const EGLSurface kFakeOnscreenSurface = reinterpret_cast<EGLSurface>(0x3000);
-const EGLSurface kFakePbufferSurface = reinterpret_cast<EGLSurface>(0x3100);
-OHNativeWindow* const kFakeNativeWindow =
-    reinterpret_cast<OHNativeWindow*>(0x1100);
+const EGLDisplay kFakeDisplay = FakeHandle<EGLDisplay, 1>::get();
+const EGLConfig kFakeConfig = FakeHandle<EGLConfig, 2>::get();
+const EGLSurface kFakeOnscreenSurface = FakeHandle<EGLSurface, 3>::get();
+const EGLSurface kFakePbufferSurface = FakeHandle<EGLSurface, 4>::get();
+OHNativeWindow* const kFakeNativeWindow = FakeHandle<OHNativeWindow*>::get();
 
 struct FakeEGLState {
   bool active = false;

@@ -8,6 +8,7 @@
 #include <cstring>
 #include "flutter/fml/log_settings.h"
 #include "flutter/fml/platform/ohos/dynamic_library_loader.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace flutter {
 namespace testing {
@@ -171,7 +172,7 @@ TEST(DynamicLibraryLoaderTest, LoadSymbolsResetsNonNullTargetOnSkip) {
   DynamicLibraryLoader loader(kLibName);
   ASSERT_TRUE(loader.IsLoaded()) << kLibName << " not found on device";
 
-  void* target = reinterpret_cast<void*>(0x1234);
+  void* target = FakeHandle<void*>::get();
   std::vector<SymbolInfo> symbols = {
       {"dummy_symbol", &target, 99999},
   };

@@ -19,6 +19,7 @@
 #include "flutter/fml/platform/ohos/hiappevent/ohos_hiappevent.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_napi_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "flutter/shell/platform/ohos/test_stubs/libc_wrapper_stub.h"
 
 #define private public
@@ -246,7 +247,7 @@ locale MakeLocale(const char* language,
 constexpr napi_status kStubFailure = napi_generic_failure;
 
 inline napi_env FakeNapiEnv() {
-  return reinterpret_cast<napi_env>(0xF00D);
+  return FakeHandle<napi_env>::get();
 }
 
 std::unique_ptr<OHOSShellHolder> MakeSoftwareHolder() {
@@ -579,12 +580,12 @@ TEST_F(PlatformViewOHOSNapiTest, DestructorUnrefsLiveReference) {
   PlatformViewOHOSNapi::env_ = FakeNapiEnv();
   EXPECT_NO_FATAL_FAILURE({
     PlatformViewOHOSNapi facade(nullptr);
-    facade.ref_napi_obj_ = reinterpret_cast<napi_ref>(0x2);
+    facade.ref_napi_obj_ = (FakeHandle<napi_ref>::get());
   });
   StubNapiFailReference(kStubFailure);
   EXPECT_NO_FATAL_FAILURE({
     PlatformViewOHOSNapi facade(nullptr);
-    facade.ref_napi_obj_ = reinterpret_cast<napi_ref>(0x2);
+    facade.ref_napi_obj_ = (FakeHandle<napi_ref>::get());
   });
 }
 
@@ -3417,7 +3418,7 @@ TEST_F(PlatformViewOHOSNapiTest, LogSeverityReplayRemainingEdges) {
     StubNapiFailReference(kStubFailure);
     EXPECT_NO_FATAL_FAILURE({
       PlatformViewOHOSNapi doomed(nullptr);
-      doomed.ref_napi_obj_ = reinterpret_cast<napi_ref>(0x2);
+      doomed.ref_napi_obj_ = (FakeHandle<napi_ref>::get());
     });
 
     napi_env env = FakeNapiEnv();

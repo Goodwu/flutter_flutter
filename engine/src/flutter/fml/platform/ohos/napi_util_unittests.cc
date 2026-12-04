@@ -4,16 +4,17 @@
  * found in the LICENSE_HW file.
  */
 
-#include "flutter/fml/platform/ohos/napi_util.h"
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
+#include "flutter/fml/platform/ohos/napi_util.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace fml {
 namespace napi {
 std::string NapiGetLastError(napi_env env, napi_status status);
 bool IsArrayBuffer(napi_env env, napi_value value);
-}
+}  // namespace napi
 
 namespace testing {
 namespace {
@@ -41,11 +42,11 @@ void StubNapiFailCallFunction(napi_status s);
 }
 
 napi_env FakeEnv() {
-  return reinterpret_cast<napi_env>(0x1);
+  return flutter::testing::FakeHandle<napi_env>::get();
 }
 
 napi_value FakeValue() {
-  return reinterpret_cast<napi_value>(0x2);
+  return flutter::testing::FakeHandle<napi_value>::get();
 }
 
 using namespace fml::napi;
@@ -109,8 +110,7 @@ TEST_F(NapiUtilTest, IsAnyTypeLaterArgMatches) {
 
 TEST_F(NapiUtilTest, IsAnyTypeFailsOnTypeofError) {
   StubNapiFailTypeof(napi_generic_failure);
-  EXPECT_FALSE(
-      NapiIsAnyType(FakeEnv(), FakeValue(), napi_number, napi_string));
+  EXPECT_FALSE(NapiIsAnyType(FakeEnv(), FakeValue(), napi_number, napi_string));
 }
 
 TEST_F(NapiUtilTest, PrintValueTypesMixedArgs) {
@@ -121,9 +121,8 @@ TEST_F(NapiUtilTest, PrintValueTypesMixedArgs) {
 
 TEST_F(NapiUtilTest, PrintValueTypeCoversAllValuetypes) {
   const napi_valuetype types[] = {
-      napi_number,   napi_string,  napi_boolean, napi_object,
-      napi_function, napi_null,    napi_symbol,  napi_external,
-      napi_bigint,   napi_undefined,
+      napi_number, napi_string, napi_boolean,  napi_object, napi_function,
+      napi_null,   napi_symbol, napi_external, napi_bigint, napi_undefined,
   };
   EXPECT_NO_FATAL_FAILURE({
     for (napi_valuetype t : types) {
@@ -284,39 +283,43 @@ TEST_F(NapiUtilTest, CreateArrayBufferFailsOnCreate) {
 }
 
 TEST_F(NapiUtilTest, CreateArrayBufferSucceeds) {
-  napi_value stub_result = reinterpret_cast<napi_value>(0x99);
+  napi_value stub_result = flutter::testing::FakeHandle<napi_value>::get();
   StubNapiSetCreateArraybufferValue(stub_result);
   char input[4] = {1, 2, 3, 4};
   EXPECT_EQ(CreateArrayBuffer(FakeEnv(), input, sizeof(input)), stub_result);
 }
 
 TEST_F(NapiUtilTest, InvokeJsMethodSucceeds) {
-  EXPECT_EQ(InvokeJsMethod(FakeEnv(), reinterpret_cast<napi_ref>(0x1),
-                           "onDone", 0, nullptr),
-            napi_ok);
+  EXPECT_EQ(
+      InvokeJsMethod(FakeEnv(), flutter::testing::FakeHandle<napi_ref>::get(),
+                     "onDone", 0, nullptr),
+      napi_ok);
 }
 
 TEST_F(NapiUtilTest, InvokeJsMethodFailsOnReference) {
   StubNapiFailReference(napi_generic_failure);
-  EXPECT_EQ(InvokeJsMethod(FakeEnv(), reinterpret_cast<napi_ref>(0x1),
-                           "onDone", 0, nullptr),
-            napi_generic_failure);
+  EXPECT_EQ(
+      InvokeJsMethod(FakeEnv(), flutter::testing::FakeHandle<napi_ref>::get(),
+                     "onDone", 0, nullptr),
+      napi_generic_failure);
 }
 
 TEST_F(NapiUtilTest, InvokeJsMethodFailsOnNamedProperty) {
   StubNapiFailNamedProperty(napi_generic_failure);
-  EXPECT_EQ(InvokeJsMethod(FakeEnv(), reinterpret_cast<napi_ref>(0x1),
-                           "onDone", 0, nullptr),
-            napi_generic_failure);
+  EXPECT_EQ(
+      InvokeJsMethod(FakeEnv(), flutter::testing::FakeHandle<napi_ref>::get(),
+                     "onDone", 0, nullptr),
+      napi_generic_failure);
 }
 
 TEST_F(NapiUtilTest, InvokeJsMethodFailsOnCallFunction) {
   StubNapiFailCallFunction(napi_generic_failure);
-  EXPECT_EQ(InvokeJsMethod(FakeEnv(), reinterpret_cast<napi_ref>(0x1),
-                           "onDone", 0, nullptr),
-            napi_generic_failure);
+  EXPECT_EQ(
+      InvokeJsMethod(FakeEnv(), flutter::testing::FakeHandle<napi_ref>::get(),
+                     "onDone", 0, nullptr),
+      napi_generic_failure);
 }
 
-}
-}
-}
+}  // namespace
+}  // namespace testing
+}  // namespace fml

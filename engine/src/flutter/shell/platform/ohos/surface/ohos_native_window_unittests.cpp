@@ -9,13 +9,14 @@
 #include "flutter/fml/memory/ref_counted.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 
 namespace flutter {
 namespace testing {
 
 namespace {
 OHOSNativeWindow::Handle kFakeHandle =
-    reinterpret_cast<OHOSNativeWindow::Handle>(0x1000);
+    FakeHandle<OHOSNativeWindow::Handle>::get();
 }
 
 TEST(OHOSNativeWindow, ValidWindowExposesHandleAndIsValid) {
