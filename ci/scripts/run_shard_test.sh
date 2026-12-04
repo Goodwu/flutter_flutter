@@ -66,7 +66,12 @@ run_test() {
     # 20261203-1-00292: 189 alive, 974 zombies across the shard pool). The
     # tool collects coverage through the tester's VM service directly without
     # it. test.dart forwards unknown args to every `flutter test` of the shard.
-    local -a cmd=(dart dev/bots/test.dart --no-dds)
+    # --concurrency=12: by default `flutter test` runs half of
+    # Platform.numberOfProcessors test runners per shard, so the pool's
+    # flutter_tester population - its largest memory item - is set by the
+    # machine's core count, not by the pool cap. Pinning it keeps the pool's
+    # footprint proportional to the number of shards it runs at once.
+    local -a cmd=(dart dev/bots/test.dart --no-dds --concurrency=12)
     if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then
         cmd+=("${EXTRA_ARGS[@]}")
     fi
