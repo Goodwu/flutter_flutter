@@ -171,6 +171,18 @@ export default function previewEditingStateTest() {
       expect(ctx.textForMerge).assertEqual('nihao');
     });
 
+    it('keeps a shorter CJK candidate when the previous preview already contains CJK', Level.LEVEL0, () => {
+      const ctx = new PreviewEditingState();
+      ctx.imeFullBodyMode = true;
+      ctx.hadActivePreview = true;
+      ctx.prevPreview = '你好h';
+      ctx.prevLen = 3;
+      ctx.imeText = '您';
+      ctx.textForMerge = '你好h';
+      ctx.applyLocalFullBodyPreviewMerge();
+      expect(ctx.textForMerge).assertEqual('您');
+    });
+
     it('skips when not full-body mode', Level.LEVEL0, () => {
       const ctx = new PreviewEditingState();
       ctx.imeText = 'nihao';
@@ -416,6 +428,22 @@ export default function previewEditingStateTest() {
   });
 
   describe('syncEditingState', () => {
+    it('syncs a shorter CJK candidate over the previous preview', Level.LEVEL0, () => {
+      const editable = new ListenableEditingState(null, 0, undefined);
+      editable.setStringCache('你好h');
+      editable.updatePreviewTextRange(0, 3);
+      editable.setPreviewText('你好h');
+      editable.setSelectionStart(3);
+      editable.setSelectionEnd(3);
+      editable.handleInsertPreviewTextEvent('您', makeRange(-1, -1));
+      const recorder = new SyncRecorder();
+
+      syncWithRecorder(editable, 9, null, recorder);
+
+      expect(recorder.fullStateText).assertEqual('您');
+      expect(recorder.notifyText).assertEqual('您');
+    });
+
     it('sync preview sends full state and clears pending deltas', Level.LEVEL1, () => {
       const editable = new ListenableEditingState(null, 0, undefined);
       editable.setStringCache('你好nihao');

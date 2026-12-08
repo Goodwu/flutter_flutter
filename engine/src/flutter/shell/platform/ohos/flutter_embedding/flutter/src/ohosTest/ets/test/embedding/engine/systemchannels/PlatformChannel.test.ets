@@ -513,7 +513,7 @@ export default function platformChannelTest() {
       const channel = getPlatformChannel();
       const handler = new FakeHandler();
       channel.setPlatformMessageHandler(handler);
-      dispatchPlatformMethodCall(channel, 'SystemChrome.setPreferredOrientations', [DeviceOrientation.PORTRAIT_UP]);
+      dispatchPlatformMethodCall(channel, 'SystemChrome.setPreferredOrientations', [DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT]);
       expect(handler.setPreferredOrientationsCalls).assertEqual(1);
       expect(handler.lastOrientation).assertEqual(window.Orientation.PORTRAIT);
     });

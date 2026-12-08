@@ -70,6 +70,14 @@ export default function SendableStandardMessageCodecTest() {
       expect(decoded).assertEqual(value);
     })
 
+    it('testEncodeDecodeNegativeBigIntInsideInt64', 0, () => {
+      const value = BigInt('-9007199254740993');
+      const encoded = codec.encodeMessage(value);
+      const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(5);
+      expect(decoded).assertEqual(value);
+    })
+
     it('testEncodeDecodeUint8Array', 0, () => {
       const uint8Array = new Uint8Array([1, 2, 3, 4, 5]);
       const encodedArray = codec.encodeMessage(uint8Array);
