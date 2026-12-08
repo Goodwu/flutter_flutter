@@ -400,6 +400,19 @@ export default function previewEditingStateTest() {
       expect(editable.getComposingStart()).assertEqual(2);
       expect(editable.getComposingEnd()).assertEqual(7);
     });
+
+    it('keeps composing inactive when the preview text is empty', Level.LEVEL1, () => {
+      const editable = new ListenableEditingState(null, 0, undefined);
+      editable.setStringCache('你好nihao');
+      editable.updatePreviewTextRange(2, 7);
+      editable.setPreviewText('');
+      editable.setSelectionStart(2);
+      editable.setSelectionEnd(2);
+
+      const state = PreviewEditingState.composeDisplayState(editable);
+      expect(state.composingStart).assertEqual(-1);
+      expect(state.composingEnd).assertEqual(-1);
+    });
   });
 
   describe('syncEditingState', () => {

@@ -50,6 +50,23 @@ export default function standardMessageCodecTest() {
       const number = BigInt('-295147905179352825856'); // -2^68
       const encoded = codec.encodeMessage(number);
       const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(5); // BIGINT, not INT64
+      expect(decoded).assertEqual(number);
+    });
+
+    it('round-trips positive bigint outside int64 range', Level.LEVEL1, () => {
+      const number = BigInt('295147905179352825856'); // 2^68
+      const encoded = codec.encodeMessage(number);
+      const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(5); // BIGINT
+      expect(decoded).assertEqual(number);
+    });
+
+    it('round-trips negative bigint inside int64 but outside safe integer', Level.LEVEL1, () => {
+      const number = BigInt('-9007199254740993'); // -(2^53 + 1), still inside int64
+      const encoded = codec.encodeMessage(number);
+      const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(4); // INT64, not the hex BIGINT path
       expect(decoded).assertEqual(number);
     });
 

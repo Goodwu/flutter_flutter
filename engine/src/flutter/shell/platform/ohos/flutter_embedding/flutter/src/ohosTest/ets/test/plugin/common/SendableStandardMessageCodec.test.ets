@@ -58,6 +58,15 @@ export default function SendableStandardMessageCodecTest() {
       const value = BigInt('-295147905179352825856'); // -2^68
       const encoded = codec.encodeMessage(value);
       const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(5); // BIGINT
+      expect(decoded).assertEqual(value);
+    })
+
+    it('testEncodeDecodePositiveBigInt', 0, () => {
+      const value = BigInt('295147905179352825856'); // 2^68
+      const encoded = codec.encodeMessage(value);
+      const decoded: Any = codec.decodeMessage(encoded);
+      expect(new Uint8Array(encoded)[0]).assertEqual(5); // BIGINT, positive magnitude
       expect(decoded).assertEqual(value);
     })
 
