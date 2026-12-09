@@ -7,6 +7,7 @@
 #include "flutter/shell/platform/ohos/external_view_embedder/external_view_embedder.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "flutter/display_list/dl_color.h"
@@ -14,6 +15,7 @@
 #include "flutter/flow/view_slicer.h"
 #include "flutter/fml/logging.h"
 #include "flutter/fml/make_copyable.h"
+#include "flutter/fml/time/time_point.h"
 #include "flutter/fml/trace_event.h"
 #include "flutter/impeller/display_list/aiks_context.h"
 #include "flutter/impeller/geometry/path_source.h"  // PathTransformer
@@ -35,8 +37,10 @@ constexpr int PATH_VERB_CUBIC = 4;  // 6 args: cp1x, cp1y, cp2x, cp2y, x, y
 // m[0]=scaleX m[5]=scaleY m[12]=translateX m[13]=translateY。
 constexpr int MATRIX_ENTRY_COUNT = 16;
 
-// OnDisplayMutatorsHybrid 扁平 double 数组布局,C++/ArkTS 双端共享协议。
-// 修改任一偏移必须同步修改 ArkTS 端 PlatformViewsControllerHybrid.onDisplayMutatorsHybrid。
+// Flat double-array layout of OnDisplayMutatorsHybrid, a protocol shared by
+// C++ and ArkTS.
+// Changing any offset here has to be mirrored in
+// PlatformViewsControllerHybrid.onDisplayMutatorsHybrid on the ArkTS side.
 //   [0]                      opacity
 //   [1..1+MATRIX_ENTRY_COUNT) final_matrix m[0..15]
 //   [next]                   clipRectsCount
@@ -47,9 +51,10 @@ constexpr int MATRIX_ENTRY_COUNT = 16;
 //   [next]                   clipPathCount
 //   [next, 5 each]           clipPath: bounds(4) + cmdLen(1)
 //   [next, var]              clipPath commands (verb + args)
-constexpr int RECT_FIELD_COUNT = 4;        // x, y, w, h
+constexpr int RECT_FIELD_COUNT = 4;         // x, y, w, h
 constexpr int PATH_HEADER_FIELD_COUNT = 5;  // bounds(4) + cmdLen(1)
-constexpr int PATH_COMMAND_RESERVE_FACTOR = 16;  // 每 path 估算的 command 数上限
+constexpr int PATH_COMMAND_RESERVE_FACTOR =
+    16;  // Upper estimate of the command count per path
 
 /// 接收 DlPath 的 verb 回调,把每个 point 经矩阵变换后累积成数值序列
 /// (verb + 浮点参数)。用于把 kClipPath 的实际几何序列化下发到 ArkTS。
@@ -79,7 +84,8 @@ struct PathCommandsCollector : public impeller::PathReceiver {
     commands.push_back(p.y);
     last_point_ = p;
   }
-  bool ConicTo(const impeller::Point& cp, const impeller::Point& p,
+  bool ConicTo(const impeller::Point& cp,
+               const impeller::Point& p,
                impeller::Scalar weight) override {
     // ArkUI Path 不支持 Conic(有理二次贝塞尔)。
     // 度提升为 Cubic: Q1=(P0+2w·Cp)/(1+2w), Q2=(2w·Cp+P)/(1+2w),
@@ -90,12 +96,12 @@ struct PathCommandsCollector : public impeller::PathReceiver {
     float t = 1.0f / denom;           // endpoint blend factor
     impeller::Point c1 = {last_point_.x * t + cp.x * s,
                           last_point_.y * t + cp.y * s};
-    impeller::Point c2 = {cp.x * s + p.x * t,
-                          cp.y * s + p.y * t};
+    impeller::Point c2 = {cp.x * s + p.x * t, cp.y * s + p.y * t};
     CubicTo(c1, c2, p);  // updates last_point_
     return true;
   }
-  void CubicTo(const impeller::Point& cp1, const impeller::Point& cp2,
+  void CubicTo(const impeller::Point& cp1,
+               const impeller::Point& cp2,
                const impeller::Point& p) override {
     commands.push_back(PATH_VERB_CUBIC);
     commands.push_back(cp1.x);
@@ -126,17 +132,32 @@ bool IsDiagonal2D(const DlMatrix& m) {
 }
 }  // namespace
 
+std::shared_ptr<OHOSExternalViewEmbedder> OHOSExternalViewEmbedder::Create(
+    const std::shared_ptr<OHOSContext>& ohos_context,
+    const std::shared_ptr<PlatformViewOHOSNapi>& napi_facade,
+    const std::shared_ptr<OhosSurfaceFactory>& surface_factory,
+    const TaskRunners& task_runners,
+    const FrameRequester& request_frame) {
+  // Not make_shared: the constructor is private, and this expression is the
+  // one place allowed to call it.
+  auto embedder = std::shared_ptr<OHOSExternalViewEmbedder>(
+      new OHOSExternalViewEmbedder(ohos_context, napi_facade, surface_factory,
+                                   task_runners, request_frame));
+  return embedder;
+}
 
 OHOSExternalViewEmbedder::OHOSExternalViewEmbedder(
     const std::shared_ptr<OHOSContext>& ohos_context,
     const std::shared_ptr<PlatformViewOHOSNapi>& napi_facade,
     const std::shared_ptr<OhosSurfaceFactory>& surface_factory,
-    const TaskRunners& task_runners)
+    const TaskRunners& task_runners,
+    const FrameRequester& request_frame)
     : ExternalViewEmbedder(),
       ohos_context_(ohos_context),
       napi_facade_(napi_facade),
       surface_factory_(surface_factory),
-      task_runners_(task_runners) {}
+      task_runners_(task_runners),
+      request_frame_(request_frame) {}
 
 OHOSExternalViewEmbedder::~OHOSExternalViewEmbedder() = default;
 
@@ -181,8 +202,9 @@ OHOSExternalViewEmbedder::FoldMutatorsToFinal(
   // 用于 kClipPath/kClipRSE 的 path 几何序列化——确保 path 坐标不含旋转分量,
   // 旋转仅由 ArkTS .rotate(angleDeg) 施加一次,避免双重旋转导致多边形变形(§28)。
   DlMatrix clip_path_root;
-  // Flutter 在 layer tree 里,平台视图上方的每一层(TransformLayer / OpacityLayer / ClipRectLayer)
-  // 会给这个视图叠一个 mutator。这些 mutator构成一个栈(MutatorsStack),按从下到上的顺序排列。
+  // In the layer tree, every layer above the platform view (TransformLayer,
+  // OpacityLayer, ClipRectLayer) stacks a mutator onto it. The mutators form
+  // a stack (MutatorsStack), ordered from the bottom up.
   const MutatorsStack& stack = params.mutatorsStack();
   for (auto it = stack.Begin(); it != stack.End(); ++it) {
     const std::shared_ptr<Mutator>& mutator = *it;
@@ -212,11 +234,14 @@ OHOSExternalViewEmbedder::FoldMutatorsToFinal(
       }
       case MutatorType::kClipRRect: {
         const DlRoundRect& rrect = mutator->GetRRect();
-        // 用 root_transform（含栈底 dpr + 全部 kTransform，clip 不清空它）折叠成
-        // 最终 px，与 kClipRect 一致——修复多 clip 串行时"每个 clip 只用它外侧的
-        // 变换、遇到 clip 就重置"的旧算法丢 dpr 的根因。radii 不经 TransformBounds
-        // （见坐标空间铁律，rrect.GetRadii() 返回 layer-tree points/vp），本就不丢
-        // dpr，无需改。
+        // Folded into final px with root_transform (which holds the dpr at
+        // the bottom of the stack and every kTransform; clips do not clear
+        // it), as for kClipRect. That fixes the root cause of the old
+        // algorithm, which used for each clip only the transform outside
+        // it and reset on every clip, and so lost the dpr with several
+        // clips in a row. The radii do not go through TransformBounds (see
+        // the coordinate-space rule: rrect.GetRadii() returns layer-tree
+        // points/vp), so they never lost the dpr and need no change.
         out.clip_rrect_bounds.push_back(
             rrect.GetBounds().TransformBounds(root_transform));
         // Store the corner radius (top_left.x; all 4 corners are equal
@@ -225,12 +250,16 @@ OHOSExternalViewEmbedder::FoldMutatorsToFinal(
         break;
       }
       case MutatorType::kClipRSE: {
-        // 从 mutator 取出椭圆(squircle)几何,包装成一个可被 Dispatch 遍历的 Path 源
-        // 目的是把椭圆的曲线轮廓精确序列化成 Path，供 ArkTS 端重建 ArkUI Path。
+        // Take the ellipse (squircle) geometry out of the mutator and wrap
+        // it in a Path source that Dispatch can walk, so that the curve
+        // outline is serialized into a Path exactly, for the ArkTS side to
+        // rebuild the ArkUI Path.
         const DlRoundSuperellipse& rse = mutator->GetRSE();
         impeller::RoundSuperellipsePathSource source(rse);
-        // 去旋转:clip_path_root 只含 scale/translate(dpr 等),不含旋转。
-        // 旋转由 ArkTS .rotate() 单独施加;若 path 也预旋转会导致双重旋转 → 变形(§28)。
+        // Rotation taken out: clip_path_root holds only scale/translate (the
+        // dpr and the like), no rotation. The rotation is applied once by
+        // ArkTS .rotate(); pre-rotating the path as well would rotate twice
+        // and distort the shape (§28).
         out.clip_path_bounds.push_back(
             rse.GetBounds().TransformBounds(clip_path_root));
         PathCommandsCollector collector;
@@ -241,12 +270,16 @@ OHOSExternalViewEmbedder::FoldMutatorsToFinal(
       }
       case MutatorType::kClipPath: {
         const DlPath& path = mutator->GetPath();
-        // 序列化实际路径几何:collect 成 verb+args 数值序列。
-        // ArkTS 端据此重建 ArkUI Path commands(支持三角形/多边形等任意形状)。
-        // 去旋转:clip_path_root 只含对角(scale/translate)变换,无旋转。
-        // 旋转由 ArkTS .rotate(angleDeg) 单独施加;若 path 也预旋转,
-        // ArkTS .rotate() 会二次旋转 → clip 与 content 角度偏差 → 多边形变形(§28)。
-        // clip_path_root 不 reset(同 root_transform 语义):多 clip 串行时不丢 dpr。
+        // Serialize the actual path geometry: collect it into the numeric
+        // sequence of verbs and arguments, from which the ArkTS side rebuilds
+        // the ArkUI Path commands (any shape: triangles, polygons, ...).
+        // Rotation taken out: clip_path_root holds only diagonal transforms
+        // (scale/translate), no rotation. The rotation is applied once by
+        // ArkTS .rotate(angleDeg); pre-rotating the path as well would make
+        // ArkTS .rotate() rotate a second time, the clip and the content
+        // would differ in angle and the polygon would be distorted (§28).
+        // clip_path_root is not reset (same as root_transform), so that
+        // several clips in a row keep the dpr.
         out.clip_path_bounds.push_back(
             path.GetBounds().TransformBounds(clip_path_root));
         PathCommandsCollector collector;
@@ -270,8 +303,14 @@ bool OHOSExternalViewEmbedder::FrameHasPlatformLayers() {
   return !composition_order_.empty();
 }
 
+bool OHOSExternalViewEmbedder::OverlayWindowIsRegistered() {
+  std::lock_guard<std::mutex> lock(overlay_mutex_);
+  return static_cast<bool>(overlay_window_);
+}
+
 Surface* OHOSExternalViewEmbedder::EnsureOverlaySurface(
-    GrDirectContext* context) {
+    GrDirectContext* context,
+    bool* was_created) {
   fml::RefPtr<OHOSNativeWindow> target;
   {
     std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -294,16 +333,30 @@ Surface* OHOSExternalViewEmbedder::EnsureOverlaySurface(
   }
 
   overlay_ohos_surface_ = surface_factory_->CreateSurface();
+  if (overlay_ohos_surface_) {
+    // Has to precede SetDisplayWindow, which creates the swapchain. Backends
+    // that cannot apply it, such as GL, ignore it.
+    overlay_ohos_surface_->EnableHcppImageCount();
+  }
   if (!overlay_ohos_surface_ ||
       !overlay_ohos_surface_->SetDisplayWindow(applied_overlay_window_)) {
     FML_LOG(ERROR) << "HCPP: failed to bind overlay native window.";
     overlay_ohos_surface_.reset();
     return nullptr;
   }
-  // 将一个 OHOS 原生窗口（OHNativeWindow）包装成 Flutter 引擎可以绘图的 Surface 对象
+  // Wraps the OHOS native window (OHNativeWindow) in a Surface the engine
+  // can draw into.
   overlay_gpu_surface_ = overlay_ohos_surface_->CreateGPUSurface(context);
   FML_LOG(INFO) << "HCPP embedder: overlay surface created="
                 << (overlay_gpu_surface_ != nullptr);
+  // The release check runs for as long as an overlay surface exists: its
+  // chain starts with each one created here.
+  if (overlay_gpu_surface_) {
+    ScheduleOverlayReleaseCheck();
+  }
+  if (was_created != nullptr) {
+    *was_created = true;
+  }
   return overlay_gpu_surface_.get();
 }
 
@@ -312,30 +365,23 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
     GrDirectContext* context,
     const std::shared_ptr<impeller::AiksContext>& aiks_context,
     std::unique_ptr<SurfaceFrame> frame) {
-
   if (!FrameHasPlatformLayers()) {
     frame->Submit();
     if (overlay_had_content_last_frame_) {
-      Surface* overlay_surface = EnsureOverlaySurface(context);
+      bool overlay_surface_created = false;
+      Surface* overlay_surface =
+          EnsureOverlaySurface(context, &overlay_surface_created);
       if (overlay_surface != nullptr) {
-        std::unique_ptr<SurfaceFrame> overlay_frame =
-            overlay_surface->AcquireFrame(frame_size_);
-        if (overlay_frame != nullptr) {
-          overlay_frame->Canvas()->Clear(DlColor::kTransparent());
-          overlay_frame->set_submit_info({.frame_boundary = false});
-          overlay_frame->Submit();
-        }
+        const int frame_count =
+            overlay_surface_created ? kOverlayFramesOnNewSurface : 1;
+        UpdateOverlayContentState(
+            false, SubmitOverlayClears(*overlay_surface, frame_count, nullptr));
       }
-      overlay_had_content_last_frame_ = false;
     }
+    overlay_content_pending_.store(false);
     task_runners_.GetPlatformTaskRunner()->PostTask(fml::MakeCopyable(
-        [overlay_layer_is_shown = overlay_layer_is_shown_,
-         napi_facade = napi_facade_,
+        [napi_facade = napi_facade_,
          views_visible_last_frame = views_visible_last_frame_]() {
-          if (overlay_layer_is_shown->load()) {
-            napi_facade->HideOverlaySurfaceHybrid();
-            overlay_layer_is_shown->store(false);
-          }
           for (int64_t view_id : views_visible_last_frame) {
             napi_facade->HidePlatformViewHybrid(view_id);
           }
@@ -362,9 +408,8 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
         accumulator = accumulator * (*it)->GetMatrix();
       } else if ((*it)->GetType() == MutatorType::kClipRect) {
         DlRect cr = (*it)->GetRect().TransformBounds(accumulator);
-        viewport_clip = has_viewport_clip
-                            ? viewport_clip.IntersectionOrEmpty(cr)
-                            : cr;
+        viewport_clip =
+            has_viewport_clip ? viewport_clip.IntersectionOrEmpty(cr) : cr;
         has_viewport_clip = true;
       }
     }
@@ -374,104 +419,144 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
   }
 
   // Clip the background canvas ("punch holes") and compute the overlay regions.
-  std::unordered_map<int64_t, DlRect> overlay_layers = SliceViews(
-      frame->Canvas(), composition_order_, slices_, view_rects);
+  std::unordered_map<int64_t, DlRect> overlay_layers =
+      SliceViews(frame->Canvas(), composition_order_, slices_, view_rects);
+
+  // GL submits the main frame here, before the overlay surface is created or
+  // acquired. The two surfaces share one EGL context, and a GL frame's Submit
+  // presents the surface that its AcquireFrame made current, without making it
+  // current again. Once the overlay's frames were acquired and submitted, the
+  // overlay EGL surface is the current one, and the main frame presented after
+  // them fails with EGL_BAD_SURFACE. The order is GL's alone: the other
+  // backends have no current surface and keep the original one, the overlay
+  // first and the main frame last.
+  const bool submit_main_frame_before_overlay =
+      ohos_context_ != nullptr &&
+      ohos_context_->RenderingApi() == OHOSRenderingAPI::kOpenGLES;
+  if (submit_main_frame_before_overlay) {
+    frame->Submit();
+  }
 
   bool overlay_has_content = false;
-  Surface* overlay_surface = EnsureOverlaySurface(context);
+  const bool overlay_has_content_this_frame = !overlay_layers.empty();
+  const bool need_clear =
+      overlay_has_content_this_frame || overlay_had_content_last_frame_;
+  bool overlay_surface_created = false;
+  Surface* overlay_surface =
+      need_clear ? EnsureOverlaySurface(context, &overlay_surface_created)
+                 : nullptr;
   if (overlay_surface == nullptr && !overlay_layers.empty()) {
     // Background holes were punched above, so the Flutter content that
     // belongs above the platform view(s) is silently lost until the overlay
-    // surface arrives. Error once per drop window (not per frame).
-    if (!overlay_drop_logged_) {
+    // surface arrives. That is the norm for a frame or two after the overlay
+    // was released and its XComponent is being replaced, so this is a warning
+    // and logged once per drop window, not per frame.
+    const bool first_dropped_frame = !overlay_drop_logged_;
+    if (first_dropped_frame) {
       overlay_drop_logged_ = true;
-      FML_LOG(ERROR) << "HCPP overlay surface unavailable; dropping "
-                     << overlay_layers.size()
-                     << " overlay region(s) above platform view(s).";
+      FML_LOG(WARNING) << "HCPP overlay surface unavailable; dropping "
+                       << overlay_layers.size()
+                       << " overlay region(s) above platform view(s).";
+    }
+
+    // What matters below is whether the pending mark was still clear: the
+    // window's registration may have read it in exactly that state.
+    const bool mark_was_clear = !overlay_content_pending_.exchange(true);
+    if (!OverlayWindowIsRegistered()) {
+      task_runners_.GetPlatformTaskRunner()->PostTask(
+          [napi_facade = napi_facade_]() {
+            napi_facade->ShowOverlaySurfaceHybrid();
+          });
+    } else if (mark_was_clear) {
+      RequestOverlayFrame();
     }
   } else {
     overlay_drop_logged_ = false;
   }
 
-  const bool overlay_has_content_this_frame = !overlay_layers.empty();
-  const bool need_clear = overlay_has_content_this_frame ||
-                          overlay_had_content_last_frame_;
+  OverlayClearOutcome clear_outcome = OverlayClearOutcome::kRejected;
   if (overlay_surface != nullptr && need_clear) {
-    std::unique_ptr<SurfaceFrame> overlay_frame =
-        overlay_surface->AcquireFrame(frame_size_);
-    if (overlay_frame != nullptr) {
-      overlay_frame->Canvas()->Clear(DlColor::kTransparent());
-      for (size_t i = 0; i < composition_order_.size(); i++) {
-        int64_t view_id = composition_order_[i];
-        auto overlay = overlay_layers.find(view_id);
-        if (overlay == overlay_layers.end()) {
-          continue;
-        }
+    const int frame_count =
+        overlay_surface_created ? kOverlayFramesOnNewSurface : 1;
+    // The lambda is used within this call only, so capturing |this| is safe.
+    clear_outcome = SubmitOverlayClears(
+        *overlay_surface, frame_count,
+        [this, &overlay_layers, &view_rects,
+         &overlay_has_content](DlCanvas* overlay_canvas) {
+          for (size_t i = 0; i < composition_order_.size(); i++) {
+            int64_t view_id = composition_order_[i];
+            auto overlay = overlay_layers.find(view_id);
+            if (overlay == overlay_layers.end()) {
+              continue;
+            }
 
-        DlCanvas* overlay_canvas = overlay_frame->Canvas();
-        int restore_count = overlay_canvas->GetSaveCount();
-        overlay_canvas->Save();
-        overlay_canvas->ClipRect(overlay->second);
+            int restore_count = overlay_canvas->GetSaveCount();
+            overlay_canvas->Save();
+            overlay_canvas->ClipRect(overlay->second);
 
-        for (size_t j = i + 1; j < composition_order_.size(); j++) {
-          DlRect view_rect = view_rects[composition_order_[j]];
-          overlay_canvas->ClipRect(view_rect, DlClipOp::kDifference);
-        }
+            for (size_t j = i + 1; j < composition_order_.size(); j++) {
+              DlRect view_rect = view_rects[composition_order_[j]];
+              overlay_canvas->ClipRect(view_rect, DlClipOp::kDifference);
+            }
 
-        slices_.at(view_id)->render_into(overlay_canvas);
-        overlay_canvas->RestoreToCount(restore_count);
-        overlay_has_content = true;
-      }
-      overlay_frame->set_submit_info({.frame_boundary = false});
-      overlay_frame->Submit();
-    }
+            slices_.at(view_id)->render_into(overlay_canvas);
+            overlay_canvas->RestoreToCount(restore_count);
+            overlay_has_content = true;
+          }
+        });
   }
-
-  overlay_had_content_last_frame_ = overlay_has_content_this_frame;
 
   // Track whether the overlay regions were actually RENDERED this frame (vs
   // merely computed). When the overlay surface is unavailable the regions
   // were dropped, so their touch Block rects must not be published either —
   // a published-but-invisible HitTestMode.Block swallows touches aimed at
   // the native content the user actually sees (finding: overlay rect vs
-  // dropped pixels divergence).
-  const bool overlay_rendered = overlay_has_content;
+  // dropped pixels divergence). The same holds for a painted frame that the
+  // backend did not take, as the present result says of an out-of-date or
+  // lost swapchain: nothing new is on screen either.
+  const bool overlay_frame_taken =
+      clear_outcome == OverlayClearOutcome::kAccepted;
+  const bool overlay_rendered = overlay_has_content && overlay_frame_taken;
+  if (overlay_has_content) {
+    // What was painted is still to be drawn unless it reached the screen on
+    // an XComponent that stays. Content drawn while the released overlay's
+    // XComponent is still on the tree is lost with that XComponent:
+    // the mark stays, so that the fresh window schedules the frame that draws
+    // it again.
+    overlay_content_pending_.store(!overlay_frame_taken ||
+                                   overlay_xcomponent_return_.load());
+  } else if (overlay_layers.empty()) {
+    overlay_content_pending_.store(false);
+  }
 
   // Always submit, even for passes that were not painted: the Vulkan
   // AcquireFrame eagerly holds a swapchain image that only Submit returns
   // (see PostPrerollAction note). Skipping the submit leaks it.
-  frame->Submit();
+  // GL already submitted the main frame above (before the overlay work);
+  // Vulkan and other backends (and the null ohos_context_ used by unit-test
+  // fakes) keep the original order — MAIN frame LAST, after the overlay
+  // frame above.
+  if (!submit_main_frame_before_overlay) {
+    frame->Submit();
+  }
+
+  // What counts is whether a frame of the overlay reached the screen: regions
+  // that only were computed, and then dropped, leave the content mark as it
+  // was; a painted frame the backend did not take is left to the clear's
+  // outcome.
+  UpdateOverlayContentState(overlay_rendered, clear_outcome);
 
   task_runners_.GetPlatformTaskRunner()->PostTask(fml::MakeCopyable(
-      [overlay_layer_is_shown = overlay_layer_is_shown_,
-       composition_order = composition_order_,
-       view_params = view_params_, napi_facade = napi_facade_,
-       device_pixel_ratio = device_pixel_ratio_,
-       views_visible_last_frame = views_visible_last_frame_,
-       overlay_has_content,
-       overlay_rendered,
+      [composition_order = composition_order_, view_params = view_params_,
+       napi_facade = napi_facade_, device_pixel_ratio = device_pixel_ratio_,
+       views_visible_last_frame = views_visible_last_frame_, overlay_rendered,
        overlay_layers = overlay_layers]() mutable -> void {
-        if (overlay_has_content) {
-          if (!overlay_layer_is_shown->load()) {
-            napi_facade->ShowOverlaySurfaceHybrid();
-            overlay_layer_is_shown->store(true);
-          }
-        } else {
-          if (overlay_layer_is_shown->load()) {
-            napi_facade->HideOverlaySurfaceHybrid();
-            overlay_layer_is_shown->store(false);
-          }
-        }
-
         for (int64_t view_id : composition_order) {
           DlRect view_rect = GetViewRect(view_id, view_params);
           const EmbeddedViewParams& params = view_params.at(view_id);
 
           napi_facade->OnDisplayPlatformViewHybrid(
-              view_id,
-              view_rect.GetX(),
-              view_rect.GetY(),
-              view_rect.GetWidth(),
+              view_id, view_rect.GetX(), view_rect.GetY(), view_rect.GetWidth(),
               view_rect.GetHeight(),
               params.sizePoints().width * device_pixel_ratio,
               params.sizePoints().height * device_pixel_ratio);
@@ -482,12 +567,13 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
           // +2 = clipRRectCount + clipPathCount。
           const size_t kMutatorsHeaderSize =
               1 + MATRIX_ENTRY_COUNT + 1;  // opacity + matrix + clipRectsCount
-          data.reserve(kMutatorsHeaderSize +
-                       RECT_FIELD_COUNT * folded.clip_rects.size() +
-                       RECT_FIELD_COUNT * folded.clip_rrect_bounds.size() +
-                       folded.clip_rrect_radii.size() + 2 +
-                       PATH_HEADER_FIELD_COUNT * folded.clip_path_bounds.size() +
-                       folded.clip_path_commands.size() * PATH_COMMAND_RESERVE_FACTOR);
+          data.reserve(
+              kMutatorsHeaderSize +
+              RECT_FIELD_COUNT * folded.clip_rects.size() +
+              RECT_FIELD_COUNT * folded.clip_rrect_bounds.size() +
+              folded.clip_rrect_radii.size() + 2 +
+              PATH_HEADER_FIELD_COUNT * folded.clip_path_bounds.size() +
+              folded.clip_path_commands.size() * PATH_COMMAND_RESERVE_FACTOR);
           data.push_back(folded.opacity);
           for (int i = 0; i < MATRIX_ENTRY_COUNT; ++i) {
             data.push_back(folded.final_matrix.m[i]);
@@ -510,11 +596,14 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
           for (float r : folded.clip_rrect_radii) {
             data.push_back(r);
           }
-          // clipPath: count + 每个 path 的 bounds(4值) + cmdLen + commands(变长)。
-          // bounds 是 path 外接矩形(px),供 ArkTS 算 pathWidth/Height;
-          // verb 是"路径操作码"——描述一条路径(path)由哪些基本绘图动作
-          // (移动到、画线到、画曲线到、闭合)组成,每个 verb 后跟若干个点坐标作为参数
-          // ArkTS 端按 cmdLen 读出 commands,再按 verb 编码解析每个 verb 的参数个数,重建 SVG commands。
+          // clipPath: count + bounds (4 values) + cmdLen + commands
+          // (variable length) per path. The bounds are the path's bounding
+          // rect in px, for ArkTS to derive pathWidth/pathHeight; a verb is
+          // a "path operation code" saying which elementary drawing actions
+          // (move to, line to, curve to, close) make up the path, each
+          // followed by its point coordinates as arguments. The ArkTS side
+          // reads the commands by cmdLen, works out each verb's argument
+          // count from its code and rebuilds the SVG commands.
           data.push_back(static_cast<double>(folded.clip_path_bounds.size()));
           for (size_t i = 0; i < folded.clip_path_bounds.size(); ++i) {
             const DlRect& b = folded.clip_path_bounds[i];
@@ -545,7 +634,7 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
           for (const auto& kv : overlay_layers) {
             const DlRect& r = kv.second;
             napi_facade->OnDisplayOverlayHybrid(kv.first, r.GetX(), r.GetY(),
-                                           r.GetWidth(), r.GetHeight());
+                                                r.GetWidth(), r.GetHeight());
           }
         }
 
@@ -571,8 +660,10 @@ void OHOSExternalViewEmbedder::Reset() {
   slices_.clear();
 }
 
-// Android 的 BeginFrame 通知 Java 重置逐帧记账集合（ImageView 池 + PV attach 差集管理）；
-// OHOS 的架构（overlay XComponent + 常驻 DISPLAY 节点 + C++自管可见性差集）没有这两个消费者
+// Android's BeginFrame tells Java to reset its per-frame bookkeeping sets
+// (the ImageView pool and the platform-view attach difference). OHOS has
+// neither consumer: overlay XComponent, permanent DISPLAY nodes, and the
+// visibility difference kept by the C++ side itself.
 void OHOSExternalViewEmbedder::BeginFrame(
     GrDirectContext* context,
     const fml::RefPtr<fml::RasterThreadMerger>& raster_thread_merger) {}
@@ -582,7 +673,21 @@ void OHOSExternalViewEmbedder::PrepareFlutterView(DlISize frame_size,
   Reset();
 
   if (frame_size_ != frame_size) {
-    DestroyOverlaySurface();
+    const bool overlay_is_empty =
+        !overlay_had_content_last_frame_ &&
+        (overlay_ohos_surface_ || overlay_gpu_surface_);
+    if (overlay_is_empty) {
+      ReleaseOverlaySurfaceOffTree();
+      FML_LOG(INFO) << "HCPP embedder: overlay surface released at the "
+                       "surface size change";
+    } else {
+      // DestroyOverlaySurface() clears the mark; a stale frame that holds
+      // content still has to be cleared once at the new size.
+      const bool stale_frame_holds_overlay_content =
+          overlay_had_content_last_frame_;
+      DestroyOverlaySurface();
+      overlay_had_content_last_frame_ = stale_frame_holds_overlay_content;
+    }
   }
   frame_size_ = frame_size;
   device_pixel_ratio_ = device_pixel_ratio;
@@ -617,6 +722,10 @@ void OHOSExternalViewEmbedder::Teardown() {
 
 void OHOSExternalViewEmbedder::SetOverlayWindow(
     fml::RefPtr<OHOSNativeWindow> overlay_window) {
+  if (overlay_window) {
+    // Whatever window it is, the overlay XComponent is back on the tree.
+    overlay_window_expected_.store(false);
+  }
   std::lock_guard<std::mutex> lock(overlay_mutex_);
   if (overlay_window_ == overlay_window) {
     return;
@@ -630,26 +739,214 @@ void OHOSExternalViewEmbedder::TearDownOverlayWindow() {
   DestroyOverlaySurface();
 }
 
+void OHOSExternalViewEmbedder::ReleaseOverlaySurfaceForReclaim() {
+  // The system keeps showing the overlay's last frame while the page is away,
+  // until another one is presented, and keeps a buffer for as long as the
+  // overlay XComponent is on the tree. So a clear is owed after the reclaim
+  // whenever the overlay held content: the first frame back recreates it and
+  // presents a transparent frame in its place, and the release check then lets
+  // the XComponent go as after any other clear.
+  const bool overlay_surface_existed =
+      overlay_ohos_surface_ || overlay_gpu_surface_;
+  if (overlay_surface_existed && !overlay_had_content_last_frame_) {
+    // An empty overlay owes no clear, so its XComponent is let go right here:
+    // once the surface is gone the release check has nothing left to act on.
+    ReleaseOverlaySurfaceOffTree();
+    FML_LOG(INFO) << "HCPP embedder: overlay surface released at the "
+                     "background reclaim";
+    return;
+  }
+  DestroyOverlaySurface();
+  overlay_had_content_last_frame_ = overlay_surface_existed;
+}
+
 void OHOSExternalViewEmbedder::DestroyOverlaySurface() {
   overlay_gpu_surface_.reset();
   overlay_ohos_surface_.reset();
   applied_overlay_window_ = nullptr;
-  overlay_layer_is_shown_->store(false);
   overlay_had_content_last_frame_ = false;
+  // |overlay_clear_rejected_| stays: the content mark may be restored by the
+  // caller, and with it the clear that is still to be retried.
+  overlay_clear_rejection_logged_ = false;
 }
 
-void OHOSExternalViewEmbedder::ShowOverlayLayerIfNeeded() {
-  if (!overlay_layer_is_shown_->load()) {
-    napi_facade_->ShowOverlaySurfaceHybrid();
-    overlay_layer_is_shown_->store(true);
+bool OHOSExternalViewEmbedder::SubmitOverlayFrame(SurfaceFrame& overlay_frame) {
+  if (!overlay_frame.Submit()) {
+    return false;
+  }
+  // Present() reports success for several present errors, so a backend that
+  // reports the raw result of the presentation tells a cleared frame from a
+  // dropped one; any other backend is taken at Submit()'s word.
+  const std::optional<SurfacePresentResult> present_result =
+      overlay_ohos_surface_->ConsumeLastPresentResult();
+  return !present_result.has_value() ||
+         present_result == SurfacePresentResult::kPresented ||
+         present_result == SurfacePresentResult::kSuboptimal;
+}
+
+OHOSExternalViewEmbedder::OverlayClearOutcome
+OHOSExternalViewEmbedder::SubmitOverlayClears(
+    Surface& overlay_surface,
+    int frame_count,
+    const std::function<void(DlCanvas*)>& draw) {
+  OverlayClearOutcome clear_outcome = OverlayClearOutcome::kRejected;
+  for (int frame_index = 0; frame_index < frame_count; frame_index++) {
+    std::unique_ptr<SurfaceFrame> overlay_frame =
+        overlay_surface.AcquireFrame(frame_size_);
+    if (overlay_frame == nullptr) {
+      break;
+    }
+    overlay_frame->Canvas()->Clear(DlColor::kTransparent());
+    if (draw) {
+      draw(overlay_frame->Canvas());
+    }
+    overlay_frame->set_submit_info({.frame_boundary = false});
+    // The passes carry the same picture, so the clear is done once any of
+    // them was accepted.
+    if (SubmitOverlayFrame(*overlay_frame)) {
+      clear_outcome = OverlayClearOutcome::kAccepted;
+    }
+  }
+  return clear_outcome;
+}
+
+void OHOSExternalViewEmbedder::UpdateOverlayContentState(
+    bool overlay_has_content,
+    OverlayClearOutcome clear_outcome) {
+  if (overlay_has_content) {
+    overlay_had_content_last_frame_ = true;
+    overlay_clear_rejected_ = false;
+    overlay_clear_rejection_logged_ = false;
+    return;
+  }
+  if (!overlay_had_content_last_frame_) {
+    return;
+  }
+  // This frame owed the overlay a clear, and the stale frame it may still
+  // show must not be left behind by a later release. The content mark only
+  // goes once that clear was accepted (see SubmitOverlayFrame). A rejected
+  // clear, or no overlay surface to attempt it with, leaves the mark, so
+  // that a later frame retries.
+  const bool clear_accepted = clear_outcome == OverlayClearOutcome::kAccepted;
+  overlay_had_content_last_frame_ = !clear_accepted;
+  overlay_clear_rejected_ = !clear_accepted;
+  if (clear_accepted) {
+    overlay_emptied_at_ = fml::TimePoint::Now();
+    overlay_clear_rejection_logged_ = false;
+  } else if (!overlay_clear_rejection_logged_) {
+    overlay_clear_rejection_logged_ = true;
+    FML_LOG(WARNING) << "HCPP embedder: the overlay's clear was not taken; "
+                        "a later frame retries it";
   }
 }
 
-void OHOSExternalViewEmbedder::HideOverlayLayerIfNeeded() {
-  if (overlay_layer_is_shown_->load()) {
-    napi_facade_->HideOverlaySurfaceHybrid();
-    overlay_layer_is_shown_->store(false);
+void OHOSExternalViewEmbedder::RequestOverlayFrame() {
+  if (!request_frame_) {
+    return;
   }
+  task_runners_.GetPlatformTaskRunner()->PostTask(
+      [request_frame = request_frame_]() { request_frame(); });
+}
+
+void OHOSExternalViewEmbedder::ScheduleOverlayReleaseCheck() {
+  // One check pending at a time: a surface created while the check for the
+  // one before is still pending is watched by that check.
+  if (overlay_release_check_armed_) {
+    return;
+  }
+  overlay_release_check_armed_ = true;
+  // The task only holds a weak reference: the embedder may be gone by the
+  // time it runs, and it must not keep the overlay's owner alive meanwhile.
+  task_runners_.GetRasterTaskRunner()->PostDelayedTask(
+      [weak_embedder = weak_from_this()] {
+        auto embedder = weak_embedder.lock();
+        if (!embedder) {
+          return;
+        }
+        embedder->overlay_release_check_armed_ = false;
+        embedder->CheckOverlayRelease();
+      },
+      kOverlayReleaseInterval);
+}
+
+void OHOSExternalViewEmbedder::CheckOverlayRelease() {
+  // Between two frames the overlay state is at rest. The overlay is released
+  // only once its latest accepted frame is the transparent clear and that
+  // frame is old enough to be on screen: releasing right after the clear
+  // could still expose stale overlay pixels. A clear that a later frame still
+  // has to retry keeps the content mark, which holds the overlay here.
+  // Without an overlay surface there is nothing to release, and no check is
+  // pending until a surface is created again.
+  if (overlay_gpu_surface_ == nullptr) {
+    return;
+  }
+  if (overlay_had_content_last_frame_) {
+    // A clear the backend did not take is retried by the frame that follows.
+    // On a page that shows nothing new there is no such frame: ask for one,
+    // at most once per check.
+    if (overlay_clear_rejected_) {
+      RequestOverlayFrame();
+    }
+  } else if (fml::TimePoint::Now() - overlay_emptied_at_ >=
+             kOverlayReleaseInterval) {
+    ReleaseOverlaySurfaceOffTree();
+    FML_LOG(INFO) << "HCPP embedder: overlay surface released after staying "
+                     "empty";
+    return;
+  }
+  // The overlay is looked at again in a period: the checks run for as long
+  // as a surface exists.
+  ScheduleOverlayReleaseCheck();
+}
+
+void OHOSExternalViewEmbedder::ReleaseOverlaySurfaceOffTree() {
+  DestroyOverlaySurface();
+  overlay_xcomponent_return_.store(true);
+  task_runners_.GetPlatformTaskRunner()->PostTask(
+      [napi_facade = napi_facade_]() {
+        napi_facade->HideOverlaySurfaceHybrid();
+      });
+}
+
+void OHOSExternalViewEmbedder::RequestOverlayXComponent() {
+  overlay_window_expected_.store(true);
+  // Posted, not called in place: this is called from the callback in which
+  // ArkUI takes the old XComponent off the tree, and a state change made
+  // there is rejected as made during render. The task runs once that
+  // callback has returned.
+  task_runners_.GetPlatformTaskRunner()->PostTask(
+      [napi_facade = napi_facade_]() {
+        napi_facade->ShowOverlaySurfaceHybrid();
+      });
+  ScheduleOverlayXComponentCheck(kOverlayXComponentChecks);
+}
+
+void OHOSExternalViewEmbedder::ScheduleOverlayXComponentCheck(int checks_left) {
+  // The task only holds a weak reference: the embedder may be gone by the
+  // time it runs, and it must not keep the overlay's owner alive meanwhile.
+  task_runners_.GetPlatformTaskRunner()->PostDelayedTask(
+      [weak_embedder = weak_from_this(), checks_left] {
+        auto embedder = weak_embedder.lock();
+        if (!embedder) {
+          return;
+        }
+        embedder->CheckOverlayXComponent(checks_left);
+      },
+      kOverlayXComponentCheckDelay);
+}
+
+void OHOSExternalViewEmbedder::CheckOverlayXComponent(int checks_left) {
+  if (!overlay_window_expected_.load()) {
+    return;
+  }
+  if (checks_left <= 1) {
+    FML_LOG(WARNING) << "HCPP overlay XComponent not back, "
+                     << "the next frame with overlay "
+                     << "regions asks again";
+    return;
+  }
+  napi_facade_->ShowOverlaySurfaceHybrid();
+  ScheduleOverlayXComponentCheck(checks_left - 1);
 }
 
 // Multi-window (Windowing) embedder — see the header comment.

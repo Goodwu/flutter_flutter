@@ -6,6 +6,7 @@
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_SWAPCHAIN_KHR_KHR_SWAPCHAIN_VK_H_
 
 #include <memory>
+#include <optional>
 
 #include "impeller/geometry/size.h"
 #include "impeller/renderer/backend/vulkan/swapchain/swapchain_vk.h"
@@ -50,17 +51,23 @@ class KHRSwapchainVK final : public SwapchainVK {
   // |SwapchainVK|
   void SetRenderArea(std::optional<IRect> area) override;
 
+  // |SwapchainVK|
+  std::optional<vk::Result> ConsumeLastPresentResult() override;
+
  private:
   friend class SwapchainVK;
 
   std::shared_ptr<KHRSwapchainImplVK> impl_;
   ISize size_;
   const bool enable_msaa_;
+  // Preserved so that an out-of-date rebuild is an HCPP swapchain as well.
+  const bool is_hcpp_;
 
   KHRSwapchainVK(const std::shared_ptr<Context>& context,
                  vk::UniqueSurfaceKHR surface,
                  const ISize& size,
-                 bool enable_msaa);
+                 bool enable_msaa,
+                 bool is_hcpp);
 
   KHRSwapchainVK(const KHRSwapchainVK&) = delete;
 

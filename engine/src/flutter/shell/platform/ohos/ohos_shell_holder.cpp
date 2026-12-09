@@ -776,11 +776,22 @@ static EncodableValue GetAccessibilitySetCursorPosition(
 void OHOSShellHolder::SetAccessibilityProvider(
     ArkUI_AccessibilityProvider* provider) {
   LOGD("SetAccessibilityProvider %{public}p", provider);
-  std::lock_guard<std::mutex> lock(*bridge_mutex_);
-  if (bridge_->provider_ohos_) {
-    bridge_->old_provider_ohos_ = bridge_->provider_ohos_;
+  {
+    std::lock_guard<std::mutex> lock(*bridge_mutex_);
+    if (bridge_->provider_ohos_) {
+      bridge_->old_provider_ohos_ = bridge_->provider_ohos_;
+    }
+    bridge_->provider_ohos_ = provider;
   }
-  bridge_->provider_ohos_ = provider;
+  // Updates that came in while no provider was set have been waiting for
+  // one: apply them now. NotifyCreate used to be the only place that did,
+  // and an HCPP overlay XComponent that is replaced for a release makes the
+  // provider come and go without the main surface being recreated.
+  if (provider != nullptr) {
+    if (auto platform_view = platform_view_.get()) {
+      platform_view->DrainPendingSemanticsUpdates();
+    }
+  }
 }
 
 int32_t OHOSShellHolder::FindFocusNode(int32_t id,

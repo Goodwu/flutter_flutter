@@ -21,6 +21,8 @@
 #include "flutter/display_list/dl_builder.h"
 #include "flutter/flow/embedded_views.h"
 #include "flutter/flow/surface.h"
+#include "flutter/fml/time/time_delta.h"
+#include "flutter/fml/time/time_point.h"
 #include "flutter/shell/platform/ohos/context/ohos_context.h"
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
@@ -44,13 +46,26 @@ namespace flutter {
 /// - SurfaceFlinger              -> ArkUI RenderService
 /// - JNI (onDisplayPlatformView) -> NAPI (OnDisplayPlatformViewHybrid)
 ///
-class OHOSExternalViewEmbedder final : public ExternalViewEmbedder {
+class OHOSExternalViewEmbedder final
+    : public ExternalViewEmbedder,
+      public std::enable_shared_from_this<OHOSExternalViewEmbedder> {
  public:
-  OHOSExternalViewEmbedder(
+  // Asks the platform view for a frame. Called on the platform task runner.
+  using FrameRequester = std::function<void()>;
+
+  // Creates the embedder. The periodic overlay release check is not started
+  // here: it starts with the overlay surface (see ScheduleOverlayReleaseCheck)
+  // and ends by itself once the embedder is gone, so it needs no counterpart
+  // in the destructor.
+  // |request_frame| is how the embedder asks for a frame that nobody else
+  // will produce (see CheckOverlayRelease and SubmitFlutterView); it may be
+  // null.
+  static std::shared_ptr<OHOSExternalViewEmbedder> Create(
       const std::shared_ptr<OHOSContext>& ohos_context,
       const std::shared_ptr<PlatformViewOHOSNapi>& napi_facade,
       const std::shared_ptr<OhosSurfaceFactory>& surface_factory,
-      const TaskRunners& task_runners);
+      const TaskRunners& task_runners,
+      const FrameRequester& request_frame = nullptr);
 
   ~OHOSExternalViewEmbedder() override;
 
@@ -102,6 +117,45 @@ class OHOSExternalViewEmbedder final : public ExternalViewEmbedder {
   // raster uses.
   void TearDownOverlayWindow();
 
+  // Destroys the cached overlay GPU surfaces but KEEPS the registered overlay
+  // window. Used by the background reclaim when the main surface releases its
+  // onscreen resources, so the overlay's fullscreen buffers go with it. Must
+  // run on the raster thread, after the main surface's TeardownOnScreenContext
+  // (which clears the GL context the overlay EGL surface may still hold).
+  // Unlike TearDownOverlayWindow, the next overlay frame recreates the surface
+  // on demand through EnsureOverlaySurface. View teardown does not need this
+  // call: the rasterizer's TeardownExternalViewEmbedder already invokes
+  // Teardown(), which destroys the overlay surfaces.
+  // A clear is owed afterwards whenever the overlay held content: the first
+  // frame back recreates the surface and clears the frame the system still
+  // shows. An empty overlay's XComponent is let go instead (see the
+  // definition).
+  void ReleaseOverlaySurfaceForReclaim();
+
+  // Overlay regions still have to be drawn: a frame had them but
+  // no overlay surface, or painted them onto a frame the backend did not
+  // take, or drew them onto an overlay XComponent that is on its way off the
+  // tree (see ReleaseOverlaySurfaceOffTree), and nothing has made that good
+  // since. The platform view schedules the frame that draws them once a
+  // window is registered. Safe to call from any thread.
+  bool OverlayContentPending() const { return overlay_content_pending_.load(); }
+
+  // Whether the overlay XComponent is to be put back on the tree once it has
+  // left it. Set when the released overlay's XComponent is taken off the
+  // tree; taken, and cleared, by the platform view once that XComponent is
+  // gone. Safe to call from any thread.
+  bool TakeOverlayXComponentReturn() {
+    return overlay_xcomponent_return_.exchange(false);
+  }
+
+  // Asks for a fresh overlay XComponent to be put back on the tree, for the
+  // platform view to call once TakeOverlayXComponentReturn() was taken and
+  // the old one is gone. The first request is a task posted to the platform
+  // thread, not a call made in place (see the definition). The request is
+  // confirmed: unless a window is registered again (see SetOverlayWindow), it
+  // is repeated, a bounded number of times. Platform thread only.
+  void RequestOverlayXComponent();
+
   // Gets the on-screen rect of a platform view, taking the mutator stack into
   // account, in physical pixels relative to the Flutter view.
   static DlRect GetViewRect(
@@ -117,8 +171,7 @@ class OHOSExternalViewEmbedder final : public ExternalViewEmbedder {
     std::vector<std::vector<double>> clip_path_commands;
     float opacity = 1.0f;
   };
-  static FoldedMutators FoldMutatorsToFinal(
-      const EmbeddedViewParams& params);
+  static FoldedMutators FoldMutatorsToFinal(const EmbeddedViewParams& params);
 
  private:
   const std::shared_ptr<OHOSContext> ohos_context_;
@@ -136,13 +189,43 @@ class OHOSExternalViewEmbedder final : public ExternalViewEmbedder {
   fml::RefPtr<OHOSNativeWindow> applied_overlay_window_;
   std::unique_ptr<OHOSSurface> overlay_ohos_surface_;
   std::unique_ptr<Surface> overlay_gpu_surface_;
-  // Shared so PostTask lambdas can read/update it without capturing raw |this|.
-  std::shared_ptr<std::atomic_bool> overlay_layer_is_shown_ =
-      std::make_shared<std::atomic_bool>(false);
   bool overlay_had_content_last_frame_ = false;
+  // The latest clear was not taken by the backend; a later frame retries it.
+  // |overlay_clear_rejection_logged_| holds the warning down to one per such
+  // episode.
+  bool overlay_clear_rejected_ = false;
+  bool overlay_clear_rejection_logged_ = false;
   // Set while overlay regions are being dropped due to a missing overlay
-  // surface; used to log the error once per drop window instead of per frame.
+  // surface; used to log the warning once per drop window instead of per
+  // frame.
   bool overlay_drop_logged_ = false;
+
+  // Set while a periodic overlay release check is pending, so that there is
+  // never more than one chain of them.
+  bool overlay_release_check_armed_ = false;
+
+  std::atomic_bool overlay_content_pending_{false};
+
+  std::atomic_bool overlay_xcomponent_return_{false};
+
+  std::atomic_bool overlay_window_expected_{false};
+
+  const FrameRequester request_frame_;
+
+  static constexpr int kOverlayFramesOnNewSurface = 2;
+
+  static constexpr fml::TimeDelta kOverlayReleaseInterval =
+      fml::TimeDelta::FromSeconds(2);
+
+  static constexpr fml::TimeDelta kOverlayXComponentCheckDelay =
+      fml::TimeDelta::FromMilliseconds(100);
+  static constexpr int kOverlayXComponentChecks = 5;
+
+  // When the overlay's content was last cleared. Only read while the overlay
+  // surface exists and holds no content; every route into that state stamps
+  // it, so a stamp left behind by a destroyed overlay is never consulted.
+  // Raster thread only.
+  fml::TimePoint overlay_emptied_at_;
 
   // The size of the root canvas (physical pixels).
   DlISize frame_size_;
@@ -162,20 +245,99 @@ class OHOSExternalViewEmbedder final : public ExternalViewEmbedder {
   // Platform views visible in the last frame.
   std::unordered_set<int64_t> views_visible_last_frame_;
 
+  // Use Create(), which also starts the periodic overlay release check.
+  OHOSExternalViewEmbedder(
+      const std::shared_ptr<OHOSContext>& ohos_context,
+      const std::shared_ptr<PlatformViewOHOSNapi>& napi_facade,
+      const std::shared_ptr<OhosSurfaceFactory>& surface_factory,
+      const TaskRunners& task_runners,
+      const FrameRequester& request_frame);
+
   // Resets per-frame state.
   void Reset();
 
   // Whether the layer tree in the current frame has platform layers.
   bool FrameHasPlatformLayers();
 
-  Surface* EnsureOverlaySurface(GrDirectContext* context);
+  // Returns the overlay GPU surface, creating it if it does not exist.
+  // |was_created|, when given, is set if it was created in this call. A
+  // surface created here is what starts the release check.
+  Surface* EnsureOverlaySurface(GrDirectContext* context,
+                                bool* was_created = nullptr);
 
-  // Destroys the overlay GPU surface (platform thread).
+  // Whether an overlay window is registered, i.e. whether the overlay
+  // XComponent is on the tree with its surface. Raster thread only.
+  bool OverlayWindowIsRegistered();
+
+  // Submits |overlay_frame| and reports whether the producer side accepted
+  // it: the raw result of the presentation where the backend reports one,
+  // Submit()'s own result anywhere else.
+  bool SubmitOverlayFrame(SurfaceFrame& overlay_frame);
+
+  // What became of the transparent clear that an emptied overlay needs.
+  enum class OverlayClearOutcome {
+    // Nothing was accepted: the clear was attempted and the producer side did
+    // not take it, or there was no overlay surface to attempt it with. This
+    // is also the value before any attempt.
+    kRejected,
+    kAccepted,
+  };
+
+  // Acquires up to |frame_count| frames of |overlay_surface|, clears each to
+  // transparent, has |draw| paint onto it when given, and submits it. Reports
+  // whether the producer side took at least one of them. Raster thread only.
+  OverlayClearOutcome SubmitOverlayClears(
+      Surface& overlay_surface,
+      int frame_count,
+      const std::function<void(DlCanvas*)>& draw);
+
+  // Applies the outcome of the frame just submitted to the overlay content
+  // state. |overlay_has_content| tells whether a frame of the overlay reached
+  // the screen, not merely computed or painted onto a frame the backend did
+  // not take: regions that were dropped leave the state as it was.
+  // |clear_outcome| only matters when the overlay had content and this frame
+  // got none onto the screen; the content mark then only goes once the clear
+  // was accepted, whatever the backend. Raster thread only.
+  void UpdateOverlayContentState(bool overlay_has_content,
+                                 OverlayClearOutcome clear_outcome);
+
+  // Posts the next overlay release check to the raster thread, unless one is
+  // pending already. The checks only run while an overlay surface exists: they
+  // start with each surface created and, once one ran, it posts its successor
+  // for as long as the surface is still there.
+  void ScheduleOverlayReleaseCheck();
+
+  // One run of that check, on the raster thread between two frames. Releases
+  // the overlay once it has shown nothing but its transparent clear for
+  // |kOverlayReleaseInterval|; any other state keeps the overlay, to be
+  // looked at again by the next check. Without an overlay surface there is
+  // nothing to release, and no next check. A clear that the backend did not
+  // take is retried by the frame that follows, so one is requested here when
+  // the page shows nothing new and produces no frame of its own.
+  void CheckOverlayRelease();
+
+  // Has the frame requester given to Create() schedule a frame on the
+  // platform task runner. Raster thread only.
+  void RequestOverlayFrame();
+
+  // Destroys the overlay surface and has the overlay XComponent leave the
+  // tree, which is what makes the system let go of the frame the surface
+  // showed last. A fresh XComponent is put back once the old one is gone (see
+  // PlatformViewOHOS::ClearHybridCompositionOverlayWindowSync). Raster thread
+  // only.
+  void ReleaseOverlaySurfaceOffTree();
+
+  // Posts the next confirmation of a request for the overlay XComponent to
+  // the platform thread, |checks_left| more times including that one.
+  void ScheduleOverlayXComponentCheck(int checks_left);
+
+  // One run of that confirmation, on the platform thread: nothing to do once
+  // a window is registered again, otherwise the request is repeated.
+  void CheckOverlayXComponent(int checks_left);
+
+  // Destroys the overlay GPU surface and resets the overlay state. Raster
+  // thread only.
   void DestroyOverlaySurface();
-
-  void ShowOverlayLayerIfNeeded();
-
-  void HideOverlayLayerIfNeeded();
 
   FML_DISALLOW_COPY_AND_ASSIGN(OHOSExternalViewEmbedder);
 };

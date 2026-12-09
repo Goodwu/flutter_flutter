@@ -242,6 +242,13 @@ export struct FlutterPage {
   /** True when the engine runs in HCPP mode; drives Stack z-order. */
   @State hybridCompositionEnabled: boolean = false;
 
+  /**
+   * Whether the overlay XComponent is on the tree. The controller's show/hideOverlaySurfaceHybrid write this
+   * Map by view key (read, modified and replaced as a whole); this page reads its own entry, and no entry
+   * counts as on the tree.
+   */
+  @StorageLink('hcpp_overlay_on_tree_map') overlayOnTreeMap: Map<string, boolean> = new Map();
+
   // hcppOnly: true=仅 HCPP wrapper / false=仅纹理 wrapper / undefined=全部(非 HCPP 态原语义)。
   @Builder
   buildPlatformViewLayer(hcppOnly?: boolean) {
@@ -277,9 +284,14 @@ export struct FlutterPage {
   // HCPP overlay layer: transparent XComponent composited ABOVE platform views.
   // The engine renders Flutter content that sits on top of a native view into
   // this surface (the "overlay slice"). Only rendered in HCPP mode.
+  // Once the overlay has been released for staying idle, this XComponent leaves the tree; only then does
+  // the system release its surface and buffers. The if keeps its place among the Stack's children, so
+  // the layer order is the same when it is put back.
   @Builder
   buildOverlayLayer() {
-    FlutterOverlayXComponent({ viewId: this.viewId })
+    if (this.overlayOnTreeMap.get(this.viewId) != false) {
+      FlutterOverlayXComponent({ viewId: this.viewId })
+    }
   }
 
   // 局部 Block 节点（最顶层，overlay 之上），几何跟随 overlay rect。

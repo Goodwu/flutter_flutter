@@ -176,6 +176,38 @@ OHOSSurfaceVulkanImpeller::GetImpellerContext() {
   return surface_context_vk_;
 }
 
+std::optional<SurfacePresentResult>
+OHOSSurfaceVulkanImpeller::ConsumeLastPresentResult() {
+  if (!surface_context_vk_) {
+    return std::nullopt;
+  }
+  const std::optional<impeller::vk::Result> present_result =
+      surface_context_vk_->ConsumeLastPresentResult();
+  if (!present_result.has_value()) {
+    return std::nullopt;
+  }
+  switch (present_result.value()) {
+    case impeller::vk::Result::eSuccess:
+      return SurfacePresentResult::kPresented;
+    case impeller::vk::Result::eSuboptimalKHR:
+      return SurfacePresentResult::kSuboptimal;
+    default:
+      // Impeller returns true from Present() for these, so nothing else reports
+      // them.
+      FML_LOG(WARNING) << "The last frame of the surface was not presented: "
+                       << impeller::vk::to_string(present_result.value());
+      return SurfacePresentResult::kFailed;
+  }
+}
+
+bool OHOSSurfaceVulkanImpeller::EnableHcppImageCount() {
+  if (!surface_context_vk_) {
+    return false;
+  }
+  surface_context_vk_->SetIsHcpp(true);
+  return true;
+}
+
 bool OHOSSurfaceVulkanImpeller::SetPresentInfo(
     const VulkanPresentInfo& present_info) {
   // Frame-damage tracing runs even during surface preload (native_window_

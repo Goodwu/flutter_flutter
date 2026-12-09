@@ -98,6 +98,11 @@ class SurfaceContextVK : public Context,
 
   void SetRenderArea(std::optional<IRect> area);
 
+  /// @brief Return the producer-side result of the last presentation of the
+  ///        current swapchain and clear it. Returns nullopt when there is no
+  ///        swapchain or no presentation was recorded.
+  std::optional<vk::Result> ConsumeLastPresentResult();
+
   /// @brief Performs frame incrementing processes like AcquireNextSurface but
   ///        without the surface.
   ///
@@ -140,6 +145,12 @@ class SurfaceContextVK : public Context,
 
   void SetIsPreload(bool is_preload) { is_preload_ = is_preload; }
 
+  /// Makes the swapchains created for this surface, and no others, ask for the
+  /// HCPP image count. Call before SetWindowSurface(): the flag is read when
+  /// the swapchain is created, so a call after that only takes effect at the
+  /// next swapchain.
+  void SetIsHcpp(bool is_hcpp) { is_hcpp_ = is_hcpp; }
+
 #ifdef FML_OS_OHOS
   void SetTargetColorSpace(ColorSpace color_space) {
     target_color_space_ = color_space;
@@ -153,6 +164,7 @@ class SurfaceContextVK : public Context,
   std::shared_ptr<SwapchainVK> swapchain_;
   mutable bool swapchain_changed_ = true;
   bool is_preload_ = false;
+  bool is_hcpp_ = false;
 #ifdef FML_OS_OHOS
   ColorSpace target_color_space_ = ColorSpace::kSRGB;
 #endif

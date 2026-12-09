@@ -5,6 +5,7 @@
  */
 
 #define private public
+#include "flutter/shell/platform/ohos/ohos_surface_vulkan_impeller.h"
 #include "flutter/shell/platform/ohos/platform_view_ohos.h"
 #undef private
 
@@ -1101,6 +1102,28 @@ TEST_F(PlatformViewOHOSUt, UpdateSemanticsQueuedUntilNotifyCreateDrains) {
   // 无窗口化 embedder 时直接使用主 GPU surface，NotifyCreated 成功。
   EXPECT_EQ(delegate().created_count(), 1);
   EXPECT_EQ(delegate().next_frame_callback_count(), 1);
+}
+
+TEST_F(PlatformViewOHOSUt, DrainPendingSemanticsUpdatesAppliesWhatWaited) {
+  SemanticsNodeUpdates nodes;
+  SemanticsNode root;
+  root.id = 0;
+  root.childrenInTraversalOrder = {1};
+  nodes[0] = root;
+  SemanticsNode child;
+  child.id = 1;
+  child.label = "queued";
+  nodes[1] = child;
+  base()->UpdateSemantics(kFlutterImplicitViewId, nodes, {});
+  EXPECT_EQ(bridge()->tree_.FindNodeById(1), nullptr);
+
+  // No main surface is created here: an HCPP overlay XComponent that is
+  // replaced makes the accessibility provider come and go, and the updates
+  // that waited for it are applied by this drain alone.
+  view()->DrainPendingSemanticsUpdates();
+
+  EXPECT_NE(bridge()->tree_.FindNodeById(1), nullptr);
+  EXPECT_TRUE(view()->semantics_queue_.empty());
 }
 
 TEST_F(PlatformViewOHOSUt, NotifyCreateNotifiesCreatedWithEmbedder) {
@@ -2373,6 +2396,25 @@ TEST_F(PlatformViewOHOSVkUt, HybridCompositionCreatesEmbedderAndGpuSurface) {
   } else {
     EXPECT_TRUE(surface->IsValid());
   }
+}
+
+TEST_F(PlatformViewOHOSUt, MainSurfaceHcppImageCountDoesNotDependOnLogging) {
+  delegate_.settings_.enable_ohos_hybrid_composition = true;
+  // The engine keeps INFO logs out unless verbose logging was asked for, and
+  // a log statement then leaves its operands unevaluated. The constructor
+  // enables the HCPP image count for the main surface whatever the level is.
+  fml::LogSettings log_settings;
+  log_settings.min_log_level = fml::kLogWarning;
+  fml::ScopedSetLogSettings quiet_logs(log_settings);
+  auto context = std::make_shared<PvTestVkContext>();
+  // Built like the fixture builds its own view, on this thread.
+  auto view = std::make_unique<PlatformViewOHOS>(delegate_, *runners_,
+                                                 napi_facade_, context);
+  auto* surface =
+      static_cast<OHOSSurfaceVulkanImpeller*>(view->ohos_surface_.get());
+  ASSERT_NE(surface, nullptr);
+  ASSERT_NE(surface->surface_context_vk_, nullptr);
+  EXPECT_TRUE(surface->surface_context_vk_->is_hcpp_);
 }
 
 TEST_F(PlatformViewOHOSUt, NotifySurfaceWindowChangedSetDisplayFails) {

@@ -276,6 +276,10 @@ class PlatformViewOHOS final : public PlatformView {
 
   void SetSemanticsBridge(std::shared_ptr<SemanticsBridge> bridge,
                           std::shared_ptr<std::mutex> mutex);
+
+  // Applies the semantics updates that arrived while no accessibility
+  // provider was set. Platform thread only.
+  void DrainPendingSemanticsUpdates();
   void AccessibilityAnnounce(std::unique_ptr<char[]>& message);
   void AccessibilityOnTap(int32_t nodeId);
   void AccessibilityOnLongPress(int32_t nodeId);
@@ -308,6 +312,9 @@ class PlatformViewOHOS final : public PlatformView {
   ///         guarantees every in-flight raster use of the window has drained,
   ///         so the raw window pointer stays valid throughout. Mirrors the
   ///         NotifyDestroyed latch pattern used by the texture path.
+  ///         When the overlay XComponent left the tree only to free the
+  ///         overlay's buffers, a fresh one is asked for once the old one is
+  ///         gone (see OHOSExternalViewEmbedder::RequestOverlayXComponent).
   void ClearHybridCompositionOverlayWindowSync();
 
   /// @brief  Whether Hybrid Composition (HCPP) is enabled for this engine.

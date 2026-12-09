@@ -4,14 +4,18 @@
  * found in the LICENSE_HW file.
  */
 
-// OHOS-only assertions for the __OHOS__ branches in the Vulkan swapchain:
+// OHOS-only assertions for the OHOS changes in the Vulkan swapchain:
 //  - SwapchainTransientsVK creates the MSAA and depth-stencil transients with
 //    SampleCount::kCount2 instead of kCount4 (swapchain_transients_vk.cc).
 //  - KHRSwapchainImplVK consumes the preload flag when creating the swapchain
 //    (khr_swapchain_impl_vk.cc).
+//  - KHRSwapchainVK reports no presentation result before its first
+//    presentation (khr_swapchain_impl_vk.cc).
 // Registered only in flutter_ohos_unittests; the guard keeps this file an
 // empty translation unit on non-OHOS builds.
 #include "flutter/fml/build_config.h"
+
+#include <utility>
 
 #include "gtest/gtest.h"
 #include "impeller/core/formats.h"
@@ -64,6 +68,27 @@ TEST(SwapchainOhosTest, PreloadResetAfterSwapchainCreate) {
   // The OHOS branch of KHRSwapchainImplVK::Create forces minImageCount to 2
   // while preloading and resets the flag on the context as a side effect.
   EXPECT_FALSE(context->IsPreload());
+}
+
+// The raw result of its latest presentation is how the owner of a swapchain
+// tells a presented frame from a dropped one. Nothing is reported before the
+// first presentation, not even for a frame that was taken but never presented.
+TEST(SwapchainOhosTest, PresentResultIsEmptyBeforeAnyPresentation) {
+  auto const context = MockVulkanContextBuilder().Build();
+  ASSERT_NE(context, nullptr);
+
+  vk::UniqueSurfaceKHR surface{};
+  SetSwapchainImageSize(ISize{100, 100});
+  auto swapchain =
+      KHRSwapchainVK::Create(context, std::move(surface), ISize{100, 100},
+                             /*enable_msaa=*/false);
+
+  ASSERT_NE(swapchain, nullptr);
+  ASSERT_TRUE(swapchain->IsValid());
+
+  auto drawable = swapchain->AcquireNextDrawable();
+  ASSERT_NE(drawable, nullptr);
+  EXPECT_FALSE(swapchain->ConsumeLastPresentResult().has_value());
 }
 
 }  // namespace testing
