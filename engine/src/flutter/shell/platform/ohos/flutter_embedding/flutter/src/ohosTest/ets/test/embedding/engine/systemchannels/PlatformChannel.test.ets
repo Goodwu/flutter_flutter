@@ -66,6 +66,11 @@ class FakeHandler implements PlatformMessageHandler {
   getClipboardDataCalls: number = 0;
   setClipboardDataCalls: number = 0;
   clipboardHasStringsCalls: number = 0;
+  lastOrientation: number = -1;
+  lastDescription: AppSwitcherDescription | null = null;
+  lastOverlays: SystemUiOverlay[] = [];
+  lastMode: SystemUiMode | null = null;
+  lastStyle: SystemChromeStyle | null = null;
 
   playSystemSound(soundType: SoundType): void { this.playSystemSoundCalls++; }
   vibrateHapticFeedback(feedbackType: HapticFeedbackType): Promise<void> {
@@ -74,16 +79,27 @@ class FakeHandler implements PlatformMessageHandler {
   }
   setPreferredOrientations(ohosOrientation: number, result: MethodResult): void {
     this.setPreferredOrientationsCalls++;
+    this.lastOrientation = ohosOrientation;
     result.success(null);
   }
   setApplicationSwitcherDescription(description: AppSwitcherDescription): void {
     this.setAppSwitcherDescriptionCalls++;
+    this.lastDescription = description;
   }
-  showSystemOverlays(overlays: SystemUiOverlay[]): void { this.showSystemOverlaysCalls++; }
-  showSystemUiMode(mode: SystemUiMode): void { this.showSystemUiModeCalls++; }
+  showSystemOverlays(overlays: SystemUiOverlay[]): void {
+    this.showSystemOverlaysCalls++;
+    this.lastOverlays = overlays;
+  }
+  showSystemUiMode(mode: SystemUiMode): void {
+    this.showSystemUiModeCalls++;
+    this.lastMode = mode;
+  }
   setSystemUiChangeListener(): void { this.setSystemUiChangeListenerCalls++; }
   restoreSystemUiOverlays(): void { this.restoreSystemUiOverlaysCalls++; }
-  setSystemUiOverlayStyle(systemUiOverlayStyle: SystemChromeStyle): void { this.setSystemUiOverlayStyleCalls++; }
+  setSystemUiOverlayStyle(systemUiOverlayStyle: SystemChromeStyle): void {
+    this.setSystemUiOverlayStyleCalls++;
+    this.lastStyle = systemUiOverlayStyle;
+  }
   popSystemNavigator(): void { this.popSystemNavigatorCalls++; }
   getClipboardData(result: MethodResult): void {
     this.getClipboardDataCalls++;
@@ -106,9 +122,12 @@ class SyncThrowingHapticHandler extends FakeHandler {
   }
 }
 
-function expectMask(requested: DeviceOrientation[], expected: number): void {
-  const channel = getPlatformChannel();
-  expect(channel.decodeOrientations(requested)).assertEqual(expected);
+class RecordingNapi extends FlutterNapi {
+  animationStatuses: number[] = [];
+
+  SetAnimationStatus(animationStatus: number): void {
+    this.animationStatuses.push(animationStatus);
+  }
 }
 
 function getPlatformChannel(): PlatformChannel {
@@ -117,6 +136,30 @@ function getPlatformChannel(): PlatformChannel {
   const dartExecutor: DartExecutor = new DartExecutor(flutterNapi, manager);
   dartExecutor.onAttachedToNAPI();
   return new PlatformChannel(dartExecutor, flutterNapi);
+}
+
+class RecordingChannel {
+  napi: RecordingNapi;
+  channel: PlatformChannel;
+
+  constructor(napi: RecordingNapi, channel: PlatformChannel) {
+    this.napi = napi;
+    this.channel = channel;
+  }
+}
+
+function getRecordingChannel(): RecordingChannel {
+  const flutterNapi: RecordingNapi = new RecordingNapi();
+  const manager: resourceManager.ResourceManager = getContext().resourceManager;
+  const dartExecutor: DartExecutor = new DartExecutor(flutterNapi, manager);
+  dartExecutor.onAttachedToNAPI();
+  return new RecordingChannel(flutterNapi, new PlatformChannel(dartExecutor, flutterNapi));
+}
+
+
+function expectMask(requested: DeviceOrientation[], expected: number): void {
+  const channel = getPlatformChannel();
+  expect(channel.decodeOrientations(requested)).assertEqual(expected);
 }
 
 class FakeBinaryReply implements BinaryReply {
@@ -470,8 +513,9 @@ export default function platformChannelTest() {
       const channel = getPlatformChannel();
       const handler = new FakeHandler();
       channel.setPlatformMessageHandler(handler);
-      dispatchPlatformMethodCall(channel, 'SystemChrome.setPreferredOrientations', [DeviceOrientation.PORTRAIT_UP]);
+      dispatchPlatformMethodCall(channel, 'SystemChrome.setPreferredOrientations', [DeviceOrientation.PORTRAIT_UP, DeviceOrientation.LANDSCAPE_RIGHT]);
       expect(handler.setPreferredOrientationsCalls).assertEqual(1);
+      expect(handler.lastOrientation).assertEqual(window.Orientation.PORTRAIT);
     });
 
     it('onMethodCall handles SystemChrome.setApplicationSwitcherDescription', Level.LEVEL0, () => {
@@ -483,6 +527,12 @@ export default function platformChannelTest() {
       desc.set('label', 'Test');
       dispatchPlatformMethodCall(channel, 'SystemChrome.setApplicationSwitcherDescription', desc);
       expect(handler.setAppSwitcherDescriptionCalls).assertEqual(1);
+      const description = handler.lastDescription;
+      expect(description).not().assertNull();
+      if (description != null) {
+        expect(description.color).assertEqual(0xFF0000);
+        expect(description.label).assertEqual('Test');
+      }
     });
 
     it('onMethodCall handles SystemChrome.setEnabledSystemUIOverlays', Level.LEVEL0, () => {
@@ -491,6 +541,28 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIOverlays', [SystemUiOverlay.TOP_OVERLAYS]);
       expect(handler.showSystemOverlaysCalls).assertEqual(1);
+      expect(handler.lastOverlays.length).assertEqual(1);
+      expect(handler.lastOverlays[0]).assertEqual(SystemUiOverlay.TOP_OVERLAYS);
+    });
+
+    it('onMethodCall keeps both system UI overlays', Level.LEVEL0, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIOverlays',
+        [SystemUiOverlay.TOP_OVERLAYS, SystemUiOverlay.BOTTOM_OVERLAYS]);
+      expect(handler.showSystemOverlaysCalls).assertEqual(1);
+      expect(handler.lastOverlays.length).assertEqual(2);
+      expect(handler.lastOverlays[0]).assertEqual(SystemUiOverlay.TOP_OVERLAYS);
+      expect(handler.lastOverlays[1]).assertEqual(SystemUiOverlay.BOTTOM_OVERLAYS);
+    });
+
+    it('onMethodCall does not show overlays for an unknown overlay name', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIOverlays', ['SystemUiOverlay.nope']);
+      expect(handler.showSystemOverlaysCalls).assertEqual(0);
     });
 
     it('onMethodCall handles SystemChrome.setEnabledSystemUIMode LEAN_BACK', Level.LEVEL0, () => {
@@ -499,6 +571,7 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIMode', SystemUiMode.LEAN_BACK);
       expect(handler.showSystemUiModeCalls).assertEqual(1);
+      expect(handler.lastMode).assertEqual(SystemUiMode.LEAN_BACK);
     });
 
     it('onMethodCall handles SystemChrome.setEnabledSystemUIMode IMMERSIVE', Level.LEVEL0, () => {
@@ -507,6 +580,7 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIMode', SystemUiMode.IMMERSIVE);
       expect(handler.showSystemUiModeCalls).assertEqual(1);
+      expect(handler.lastMode).assertEqual(SystemUiMode.IMMERSIVE);
     });
 
     it('onMethodCall handles SystemChrome.setEnabledSystemUIMode IMMERSIVE_STICKY', Level.LEVEL0, () => {
@@ -515,6 +589,7 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIMode', SystemUiMode.IMMERSIVE_STICKY);
       expect(handler.showSystemUiModeCalls).assertEqual(1);
+      expect(handler.lastMode).assertEqual(SystemUiMode.IMMERSIVE_STICKY);
     });
 
     it('onMethodCall handles SystemChrome.setEnabledSystemUIMode EDGE_TO_EDGE', Level.LEVEL0, () => {
@@ -523,6 +598,15 @@ export default function platformChannelTest() {
       channel.setPlatformMessageHandler(handler);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIMode', SystemUiMode.EDGE_TO_EDGE);
       expect(handler.showSystemUiModeCalls).assertEqual(1);
+      expect(handler.lastMode).assertEqual(SystemUiMode.EDGE_TO_EDGE);
+    });
+
+    it('onMethodCall does not apply an unknown system UI mode', Level.LEVEL1, () => {
+      const channel = getPlatformChannel();
+      const handler = new FakeHandler();
+      channel.setPlatformMessageHandler(handler);
+      dispatchPlatformMethodCall(channel, 'SystemChrome.setEnabledSystemUIMode', 'SystemUiMode.nope');
+      expect(handler.showSystemUiModeCalls).assertEqual(0);
     });
 
     it('onMethodCall handles SystemChrome.setSystemUIChangeListener', Level.LEVEL0, () => {
@@ -549,6 +633,14 @@ export default function platformChannelTest() {
       style.set('statusBarColor', 0xFF0000);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setSystemUIOverlayStyle', style);
       expect(handler.setSystemUiOverlayStyleCalls).assertEqual(1);
+      const partial = handler.lastStyle;
+      expect(partial).not().assertNull();
+      if (partial != null) {
+        expect(partial.statusBarColor).assertEqual(0xFF0000);
+        expect(partial.statusBarIconBrightness).assertNull();
+        expect(partial.systemNavigationBarColor).assertNull();
+        expect(partial.systemNavigationBarContrastEnforced).assertNull();
+      }
     });
 
     it('onMethodCall handles SystemChrome.setSystemUIOverlayStyle with all fields', Level.LEVEL0, () => {
@@ -565,6 +657,17 @@ export default function platformChannelTest() {
       style.set('systemNavigationBarContrastEnforced', false);
       dispatchPlatformMethodCall(channel, 'SystemChrome.setSystemUIOverlayStyle', style);
       expect(handler.setSystemUiOverlayStyleCalls).assertEqual(1);
+      const decoded = handler.lastStyle;
+      expect(decoded).not().assertNull();
+      if (decoded != null) {
+        expect(decoded.statusBarColor).assertEqual(0xFF0000);
+        expect(decoded.statusBarIconBrightness).assertEqual(Brightness.LIGHT);
+        expect(decoded.systemStatusBarContrastEnforced).assertEqual(true);
+        expect(decoded.systemNavigationBarColor).assertEqual(0x00FF00);
+        expect(decoded.systemNavigationBarIconBrightness).assertEqual(Brightness.DARK);
+        expect(decoded.systemNavigationBarDividerColor).assertEqual(0x0000FF);
+        expect(decoded.systemNavigationBarContrastEnforced).assertEqual(false);
+      }
     });
 
     it('onMethodCall handles SystemNavigator.pop', Level.LEVEL0, () => {
@@ -636,6 +739,45 @@ export default function platformChannelTest() {
         expect(reply.replyCount).assertEqual(1);
         expect(reply.replyData).not().assertNull();
       }
+    });
+
+    it('onMethodCall reports scroll start to the animation status', Level.LEVEL0, () => {
+      const setup = getRecordingChannel();
+      const handler = new FakeHandler();
+      setup.channel.setPlatformMessageHandler(handler);
+      dispatchPlatformMethodCall(setup.channel, 'Scroll.Activity', ScrollActivity.START);
+      expect(setup.napi.animationStatuses.length).assertEqual(1);
+      expect(setup.napi.animationStatuses[0]).assertEqual(0);
+    });
+
+    it('onMethodCall reports scroll end to the animation status', Level.LEVEL0, () => {
+      const setup = getRecordingChannel();
+      const handler = new FakeHandler();
+      setup.channel.setPlatformMessageHandler(handler);
+      dispatchPlatformMethodCall(setup.channel, 'Scroll.Activity', ScrollActivity.END);
+      expect(setup.napi.animationStatuses.length).assertEqual(1);
+      expect(setup.napi.animationStatuses[0]).assertEqual(1);
+    });
+
+    it('onMethodCall does not report an unknown scroll activity', Level.LEVEL1, () => {
+      const setup = getRecordingChannel();
+      const handler = new FakeHandler();
+      setup.channel.setPlatformMessageHandler(handler);
+      const reply = dispatchPlatformMethodCall(setup.channel, 'Scroll.Activity', 'nope');
+      expect(reply).not().assertNull();
+      expect(setup.napi.animationStatuses.length).assertEqual(0);
+    });
+
+    it('onMethodCall still reports scroll end after a page-position tab switch', Level.LEVEL1, () => {
+      const setup = getRecordingChannel();
+      const handler = new FakeHandler();
+      setup.channel.setPlatformMessageHandler(handler);
+      const type = new Map<string, Object>();
+      type.set('type', '_PagePosition');
+      dispatchPlatformMethodCall(setup.channel, 'Scroll.type', type);
+      dispatchPlatformMethodCall(setup.channel, 'Scroll.Activity', ScrollActivity.END);
+      expect(setup.napi.animationStatuses.length).assertEqual(1);
+      expect(setup.napi.animationStatuses[0]).assertEqual(1);
     });
 
     it('onMethodCall handles Scroll.type', Level.LEVEL0, () => {
