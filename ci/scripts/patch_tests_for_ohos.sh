@@ -34,6 +34,17 @@ disable super_sliver_list
 
 # fix SemanticVersion assert for OHOS version format
 patch_setup flutter_devtools sed -i s/\(<=.\)2/\14/ packages/devtools_shared/lib/src/utils/semantic_version.dart
+
+# skip SurveyService network test (storage.googleapis.com unreachable from OHOS CI)
+patch_setup flutter_devtools sed -i s/final[[:space:]]survey[[:space:]]=[[:space:]]await[[:space:]]SurveyService().fetchSurveyContent();/final\x20survey=await\x20Future.value(1);\/\/OHOS-CI:storage.googleapis.com-unreachable/ packages/devtools_app/test/shared/managers/survey_test.dart
+# fail loudly if the survey patch above silently stops matching (sed exits 0 on no match)
+patch_setup flutter_devtools grep -qF Future.value(1) packages/devtools_app/test/shared/managers/survey_test.dart
+
+# rfw's leak tracking fails on the OrientationChangeNotifier singleton that
+# _ModalScopeState.build now creates; allow exactly that one object, nothing else.
+patch_setup flutter_packages sed -i s#^\(.*\)LeakTesting\.enable();#\1LeakTesting.settings=LeakTesting.settings.withIgnored(notDisposed:{'OrientationChangeNotifier':1});\n\1LeakTesting.enable();# packages/rfw/test/flutter_test_config.dart
+# same guard for the rfw config patch
+patch_setup flutter_packages grep -qF withIgnored(notDisposed: packages/rfw/test/flutter_test_config.dart
 EOF
 )
 
