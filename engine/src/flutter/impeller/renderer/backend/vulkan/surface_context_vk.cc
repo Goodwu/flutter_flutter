@@ -152,7 +152,12 @@ void SurfaceContextVK::SetRenderArea(std::optional<IRect> area) {
 
 void SurfaceContextVK::UpdateSurfaceSize(const ISize& size) const {
   swapchain_changed_ = true;
-  swapchain_->UpdateSurfaceSize(size);
+  // Resize notifications may arrive after the onscreen surface was torn down.
+  if (swapchain_ && swapchain_->IsValid()) {
+    swapchain_->UpdateSurfaceSize(size);
+  } else {
+    FML_LOG(WARNING) << "UpdateSurfaceSize called without a valid swapchain.";
+  }
 }
 
 #ifdef FML_OS_OHOS
