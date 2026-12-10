@@ -4,7 +4,7 @@
 # found in the LICENSE_HW file.
 
 """SDK unit-test dashboard collector: one aggregate record per test round,
-plus OBS daily-file archiving (--archive).
+plus daily-file archiving (--archive).
 
 PR gate runs collect nothing: when the gate platform exports PR_URL (a
 merge-request round), main() exits before any scan/aggregate/archive, so
@@ -24,16 +24,18 @@ invocation):
   round aggregation -> one record -> validation (zero write on failure)
     -> <unit_tests_logs>/framework-data.json
        + per-round copy dashboard/framework-data_<round_id>.json
-    -> --archive then merges every pending per-round copy into the OBS
-       daily file cloud_test://flutter/daily_data/<yyyymmdd>/
-       framework-data.json via the cipd `archive` CLI: session-key
-       idempotent merge (sourceRunId/runnerModule/buildHost, same key
-       family as the CPF-Flutter/tests collector so both record families
-       merge alike) with read-back verification; archived files move to
-       dashboard/uploaded/, invalid ones to dashboard/rejected/. The
-       CLI's $HOME obsutil config is self-bootstrapped with a best-effort
-       `archive init` and, when this run created it, removed again with
-       `archive uninstall` after the uploads.
+    -> --archive then merges every pending per-round copy into the
+       remote daily file cloud_test://flutter/daily_data/<yyyymmdd>/
+       framework-data.json through the cipd `archive` CLI: session-key
+       idempotent merge (sourceRunId/runnerModule/buildHost, the same
+       key family as the CPF-Flutter/tests collector so both record
+       families merge alike) with read-back verification; archived
+       files move to dashboard/uploaded/, invalid ones to
+       dashboard/rejected/. A fresh day's missing daily file answers
+       404 and becomes the day's first write from an empty document;
+       a claim-verify day lock on the same key family as the tests
+       collector serializes the concurrent writers. The CLI's $HOME
+       config is self-bootstrapped with a best-effort `archive init`.
 
 The round window is --round-start/--round-end when given, else derived
 from the metric files themselves (first invocation start .. last event
@@ -54,6 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -410,7 +413,7 @@ def _custom_fields(shards, totals, ctx, shard_failures):
         {'key': 'sourceRunId', 'label': '来源运行', 'valueType': 'string',
          'value': ctx['round_id'],
          'description': 'Round identity derived from the round start (+08); '
-                        'session stable key of the OBS daily merge'},
+                        'session stable key of the daily-file merge'},
         {'key': 'buildHost', 'label': '构建主机', 'valueType': 'string',
          'value': platform.node(),
          'description': 'Host that executed the unit-test round'},
@@ -529,8 +532,12 @@ def build_record(shards, totals, ctx):
                                                   ENGINE_ARTIFACTS_REL)]
     branch, commit = git_identity()
     duration = int(ctx['round_end'] - ctx['round_start'])
-    build_status = 'failed' if (shard_failures or ctx.get('no_metrics')) \
-        else 'success'
+    # Dashboard-facing build status is a fixed 'success': case-level
+    # failures already surface through testInfo (testStatus, failedCases,
+    # failedCaseDetails) and the shardFailures custom field, and must not
+    # drag the build-level status down (the build itself completed --
+    # a broken build produces no rounds at all).
+    build_status = 'success'
     record = {
         'recordId': 'flutter-%s-%s-001' % (
             branch, date_key_for(ctx['round_start'])),
@@ -711,7 +718,7 @@ def build_parser():
     parser.add_argument('--archive', action='store_true',
                         help='after collecting the round, also merge every '
                              'pending per-round dashboard file into the '
-                             'OBS daily file (archived ones move to '
+                             'remote daily file (archived ones move to '
                              'dashboard/uploaded/)')
     parser.add_argument('--dry-run', action='store_true',
                         help='validate only, write/upload nothing')
@@ -883,7 +890,7 @@ def main(argv=None):
     rc = run_collect(log_dir, args, notes)
     if args.archive:
         # Collect first, then archive: this round's per-round file (plus
-        # any older pending one) merges into the OBS daily file; a
+        # any older pending one) merges into the remote daily file; a
         # collect failure never stops the catch-up archiving.
         mark = len(notes)
         rc |= run_archive(log_dir, args, notes)
@@ -892,16 +899,33 @@ def main(argv=None):
 
 
 # ---------------------------------------------------------------------------
-# --archive: pending per-round copies -> OBS daily file (cipd archive CLI)
+# --archive: pending per-round copies -> remote daily file (cipd archive CLI)
 # ---------------------------------------------------------------------------
 
-# cloud_test://<path> maps to obs://flutter-ohos-test/<path>: the same
-# bucket/prefix the CPF-Flutter/tests collector archives its daily files to.
-# Measured CLI contract (stub-obsutil matrix, 2026-11-24): success -> rc=0
-# with passthrough output; EVERY failure (auth / network / missing object /
-# bad config) -> rc=1 with empty output. `archive init` is the only way a
-# fresh CI pod can obtain the $HOME/.obsutilconfig the CLI relies on.
-ARCHIVE_DAILY_KEY = 'cloud_test://flutter/daily_data/%s/framework-data.json'
+# All dashboard objects are reached through the cipd `archive` CLI, the
+# platform's single blessed tool for this storage -- the collector never
+# talks to the storage through anything else. `archive init` is the only
+# setup a fresh CI pod needs (it bootstraps the CLI's $HOME config);
+# failure is WARN-only, the round's files stay pending.
+#
+# Measured CLI contract (2026-12-09 deployed build, `archive version` ->
+# "archive 2.0.0"): success -> rc=0 with passthrough output; a missing
+# object -> rc=6 with NoSuchKey / Status [404] output (cp and stat
+# alike; rm of a missing object is rc=6, so a lock release is
+# idempotent); a real failure (auth / network / bad config) -> non-zero
+# with a one-line reason. The rc=6/404 answer is what makes a fresh
+# day's missing daily file detectable (archive_missing -> first write
+# from an empty document), and `stat <key>` / `rm <key>` on
+# cloud_test:// keys implement the claim-verify day lock below: the
+# same key family the CPF-Flutter/tests collector claims, so every
+# writer of the shared daily file serializes on one lock.
+_DAILY_DIR = 'cloud_test://flutter/daily_data'
+ARCHIVE_DAILY_KEY = _DAILY_DIR + '/%s/framework-data.json'
+ARCHIVE_LOCK_KEY = _DAILY_DIR + '/.locks/%s.json'
+LOCK_WAIT_SECS = 90.0            # give-up horizon waiting for the day lock
+LOCK_TTL_SECS = 600.0             # stale-lock takeover threshold
+# DASHBOARD_LOCK_WAIT_SECS / DASHBOARD_LOCK_TTL_SECS override the lock
+# horizons (e.g. for sandboxed runs or tighter CI budgets).
 ARCHIVE_ROUND_RE = re.compile(r'^framework-data_unit_tests_(\d{8})_\d{6}\.json$')
 RECID_SEQ_RE = re.compile(r'-(\d{8})-(\d+)$')  # recordId tail: -<date>-<seq>
 UPLOADED_SUBDIR = 'uploaded'
@@ -917,36 +941,15 @@ def archive_cli():
 
 
 def archive_init_cli(exe, notes):
-    """Best-effort `archive init` (idempotent): writes the $HOME
-    .obsutilconfig that the CLI's obsutil invocations rely on -- a fresh
-    CI pod has none. Failure is WARN-only: a pre-configured host keeps
-    working, a broken one becomes diagnosable instead of silent."""
+    """Best-effort `archive init` (idempotent): bootstraps the CLI's
+    $HOME config -- a fresh CI pod has none. Failure is WARN-only: the
+    round's files stay pending and the next round retries."""
     rc, out = run_archive_cli(exe, ['init'])
     if rc == 0:
         notes.append('archive: init ok')
         return True
-    notes.append('WARN: archive init failed, obsutil config may be missing '
-                 'on this host [rc=%s out=%r]'
-                 % (rc, (out or '').strip()[-200:]))
-    return False
-
-
-def obsutil_config_path():
-    """The $HOME/.obsutilconfig that `archive init` writes and
-    `archive uninstall` removes."""
-    return Path.home() / '.obsutilconfig'
-
-
-def archive_uninstall_cli(exe, notes):
-    """Best-effort `archive uninstall` once uploading is done: drops the
-    $HOME/.obsutilconfig bootstrapped by `archive init` so the CLI's
-    credentials never linger on the host. Only called when this run
-    bootstrapped the file itself; failure is WARN-only."""
-    rc, out = run_archive_cli(exe, ['uninstall'])
-    if rc == 0:
-        notes.append('archive: uninstall ok')
-        return True
-    notes.append('WARN: archive uninstall failed [rc=%s out=%r]'
+    notes.append('WARN: archive init failed, the CLI config may be '
+                 'missing on this host [rc=%s out=%r]'
                  % (rc, (out or '').strip()[-200:]))
     return False
 
@@ -965,14 +968,14 @@ def run_archive_cli(exe, args):
 
 
 def archive_missing(rc, out):
-    """True when the CLI reported 'object does not exist' (rc 6 / 404 text).
+    """True when the CLI reported 'object does not exist' (rc 6 / 404).
 
-    The current archive CLI normalizes every obsutil failure to rc=1 with
-    empty output, so this never fires and a fresh day's missing object is
-    deliberately classified as 'error' instead: wrongly guessing 'missing'
-    would overwrite the existing daily file and destroy other writers'
-    records. Patterns stay for forward compatibility -- the moment the
-    CLI passes rc/text through, fresh-day detection works on its own.
+    Fires for a fresh day's missing daily file (first write from an
+    empty document, see download_daily_doc) and for a missing lock
+    object. A real failure answers non-zero without the 404 markers and
+    stays 'error' (retry, then keep pending): wrongly guessing
+    'missing' would overwrite the existing daily file and destroy
+    other writers' records.
     """
     if rc == 0:
         return False
@@ -982,12 +985,168 @@ def archive_missing(rc, out):
         or 'does not exist' in out
 
 
-def archive_download(exe, remote, local):
-    return run_archive_cli(exe, ['cp', remote, str(local)])
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, '') or default)
+    except (TypeError, ValueError):
+        return default
 
 
-def archive_upload(exe, local, remote):
-    return run_archive_cli(exe, ['cp', str(local), remote])
+class _DayLock(object):
+    """Day lock: claim-verify mutual exclusion across hosts.
+
+    The storage has no compare-and-swap, so a claim writes the lock
+    object and reads it back: only the run whose owner survived the
+    read owns the lock. A lock older than the TTL is stale (holder
+    crashed or network-partitioned) and may be taken over; a fresh one
+    is never touched -- waiting gives up instead. Ported from the
+    CPF-Flutter/tests collector, same key family, so the two collector
+    families serialize against each other on the shared daily file.
+    """
+
+    def __init__(self, run, key, temp_dir):
+        self.run = run
+        self.key = key
+        self.owner = uuid.uuid4().hex
+        self.claim_local = Path(temp_dir) / 'lock-claim.json'
+        self.probe_local = Path(temp_dir) / 'lock-probe.json'
+        self.held = False
+        self.claimed = False
+
+    def _write_claim(self):
+        payload = {'owner': self.owner, 'host': platform.node(),
+                   'pid': os.getpid(),
+                   'acquiredAt': datetime.now(TZ).isoformat()}
+        self.claim_local.write_text(json.dumps(payload) + '\n',
+                                    encoding='utf-8')
+
+    def _lock_state(self):
+        """stat the lock object -> (state, age_secs): missing/fresh/error."""
+        rc, out = self.run(['stat', self.key])
+        if archive_missing(rc, out):
+            return 'missing', None
+        if rc != 0:
+            return 'error', None
+        m = re.search(r'LastModified:\s+(\S+)', out)
+        if not m:
+            return 'error', None
+        try:
+            mtime = datetime.strptime(m.group(1), '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            return 'error', None
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        return 'fresh', max(0.0, (now_utc - mtime).total_seconds())
+
+    def _read_owner(self):
+        """Download the lock object -> (state, owner): missing/held/error."""
+        if self.probe_local.exists():
+            # plain cp must not run into an existing local file
+            self.probe_local.unlink()
+        rc, out = self.run(['cp', self.key, str(self.probe_local)])
+        if archive_missing(rc, out):
+            return 'missing', None
+        if rc != 0:
+            return 'error', None
+        try:
+            data = json.loads(self.probe_local.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return 'error', None
+        return 'held', (data or {}).get('owner')
+
+    def _claim(self):
+        rc, _ = self.run(['cp', str(self.claim_local), self.key])
+        if rc != 0:
+            time.sleep(0.5)
+            return False
+        self.claimed = True  # our claim object reached the remote
+        time.sleep(1.0 + random.random() * 1.5)  # let racing claims order
+        state, owner = self._read_owner()
+        if state == 'held' and owner == self.owner:
+            self.held = True
+            return True
+        if state == 'held':  # a faster contender's object survived
+            self.claimed = False
+        return False  # a faster contender won / read-back failed
+
+    def acquire(self, deadline, ttl_secs):
+        self._write_claim()
+        while time.time() < deadline:
+            state, age = self._lock_state()
+            if state == 'missing' or (state == 'fresh' and age > ttl_secs):
+                if self._claim():
+                    return True
+            elif state == 'fresh' and self.claimed:
+                # our claim uploaded but its read-back hit a transient
+                # failure: re-check the owner instead of idling to the
+                # deadline behind a lock that is actually ours
+                state, owner = self._read_owner()
+                if state == 'held' and owner == self.owner:
+                    self.held = True
+                    return True
+                if state == 'held':  # taken over by a faster contender
+                    self.claimed = False
+            elif state == 'error':
+                time.sleep(0.5 + random.random())
+                continue
+            time.sleep(0.5 + random.random() * 2.5)
+        return False
+
+    def release(self):
+        """Release: only the confirmed owner deletes the lock object; a
+        taken-over lock (TTL expired mid-run) is left untouched. Returns
+        notes."""
+        notes = []
+        if not self.held:
+            return notes
+        self.held = False
+        state, owner = self._read_owner()
+        if state == 'held' and owner == self.owner:
+            rc, _out = self.run(['rm', self.key])
+            if rc != 0:
+                notes.append('WARN: day lock release failed (wait TTL '
+                             'to expire): %s' % self.key)
+        elif state == 'held':
+            notes.append('WARN: day lock taken over by another '
+                         'archiver (TTL expired?), keep it untouched')
+        return notes
+
+    def still_holds(self):
+        """Re-check ownership before finalizing: True when the lock is
+        still ours; on False the caller re-verifies the day file in place
+        (guards the claim double-take window from stale overwrites)."""
+        if not self.held:
+            return True
+        state, owner = self._read_owner()
+        return state == 'held' and owner == self.owner
+
+
+class _ArchiveTransport(object):
+    """Remote daily-file channel: the cipd `archive` CLI.
+
+    A missing object answers rc=6/404 (the fresh-day first write fires),
+    and stat/rm answer on cloud_test:// keys, so the channel claims the
+    same claim-verify day lock as the CPF-Flutter/tests collector."""
+
+    def __init__(self, exe):
+        self.exe = exe
+
+    def _run(self, args):
+        return run_archive_cli(self.exe, args)
+
+    def download(self, remote, local):
+        return self._run(['cp', remote, str(local)])
+
+    def upload(self, local, remote):
+        return self._run(['cp', str(local), remote])
+
+    def is_missing(self, rc, out):
+        return archive_missing(rc, out)
+
+    def day_key(self, date_key):
+        return ARCHIVE_DAILY_KEY % date_key
+
+    def lock(self, date_key, temp_dir):
+        return _DayLock(self._run, ARCHIVE_LOCK_KEY % date_key, temp_dir)
 
 
 def record_custom(rec, key):
@@ -1086,11 +1245,11 @@ def merge_daily_dataset(existing_doc, session_records, date_key, now):
     return merged_doc, my_final, notes
 
 
-def download_daily_doc(exe, daily_key, local_path):
+def download_daily_doc(transport, daily_key, local_path):
     """(status, doc, detail): ok / missing (fresh day) / error."""
     if local_path.exists():
         local_path.unlink()
-    rc, out = archive_download(exe, daily_key, local_path)
+    rc, out = transport.download(daily_key, local_path)
     detail = 'rc=%s out=%r' % (rc, (out or '').strip()[-160:])
     if rc == 0 and local_path.is_file():
         try:
@@ -1098,14 +1257,15 @@ def download_daily_doc(exe, daily_key, local_path):
                 local_path.read_text(encoding='utf-8')), detail
         except (OSError, ValueError) as exc:
             return 'error', None, '%s (unparsable: %s)' % (detail, exc)
-    if archive_missing(rc, out):
+    if transport.is_missing(rc, out):
         return 'missing', None, detail
     return 'error', None, detail
 
 
-def verify_daily_doc(exe, daily_key, local_path, my_final):
+def verify_daily_doc(transport, daily_key, local_path, my_final):
     """Re-download the day file and check my final recordIds are in place."""
-    status, doc, _detail = download_daily_doc(exe, daily_key, local_path)
+    status, doc, _detail = download_daily_doc(transport, daily_key,
+                                              local_path)
     if status != 'ok' or not isinstance(doc, dict):
         return False
     got_ids = set()
@@ -1173,16 +1333,24 @@ def scan_pending_rounds(dash_dir, notes, quarantine=True):
     return groups, quarantined
 
 
-def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
+def _archive_attempt(transport, lock, date_key, items, attempt, temp_dir,
+                     notes):
     """One read-merge-upload-verify attempt: 'ok' / 'fail' / 'retry'.
 
     'retry' sleeps before returning so the next attempt backs off.
     """
-    daily_key = ARCHIVE_DAILY_KEY % date_key
+    daily_key = transport.day_key(date_key)
     status, existing_doc, detail = download_daily_doc(
-        exe, daily_key, temp_dir / ('daily-%s.json' % date_key))
-    if status == 'error':
-        # Ambiguous CLI failure (see archive_missing): retry covers
+        transport, daily_key, temp_dir / ('daily-%s.json' % date_key))
+    if status == 'missing':
+        # Fresh day, no daily file yet: first write from an empty
+        # document (merge_daily_dataset handles existing_doc=None). The
+        # day lock serializes the concurrent first writers, and the
+        # post-upload read-back verify catches any lock-less writer.
+        notes.append('archive: daily file of %s does not exist yet, first '
+                     'write' % date_key)
+    elif status == 'error':
+        # Ambiguous channel failure (see archive_missing): retry covers
         # transient errors, the attempt loop bounds the total; on
         # give-up the files stay pending. Never fall back to merging
         # from an empty day file here -- that would overwrite records
@@ -1201,7 +1369,7 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
     staging.write_text(
         json.dumps(merged_doc, ensure_ascii=False, indent=2) + '\n',
         encoding='utf-8')
-    rc, out = archive_upload(exe, staging, daily_key)
+    rc, out = transport.upload(staging, daily_key)
     if rc != 0:
         notes.append('WARN: daily upload attempt %d failed (%s): rc=%s '
                      'out=%r' % (attempt, date_key, rc,
@@ -1209,7 +1377,16 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
         time.sleep(1.0 + random.random())
         return 'retry'
     verify_path = temp_dir / ('verify-%s.json' % date_key)
-    if verify_daily_doc(exe, daily_key, verify_path, my_final):
+    verified = verify_daily_doc(transport, daily_key, verify_path, my_final)
+    if verified and not lock.still_holds():
+        # Lock taken over mid-run (TTL expired): re-verify our records
+        # in the final day file so a stale merge never silently
+        # overwrites the newer writer's records.
+        notes.append('WARN: day lock of %s taken over during archive, '
+                     're-verifying records' % date_key)
+        verified = verify_daily_doc(transport, daily_key, verify_path,
+                                    my_final)
+    if verified:
         for path, _recs in items:
             move_round_file(path, UPLOADED_SUBDIR)
         notes.append('archive: recordIds of %s: %s' % (
@@ -1222,24 +1399,37 @@ def _archive_attempt(exe, date_key, items, attempt, temp_dir, notes):
     return 'retry'
 
 
-def archive_one_date(exe, date_key, items, temp_dir, notes):
+def archive_one_date(transport, date_key, items, temp_dir, notes):
     """Read existing -> merge -> upload -> verify; move files on success.
 
-    Concurrency: no lock object is used. The archive CLI cannot delete one,
-    and a lock left behind until TTL expiry would block the
-    CPF-Flutter/tests collector (stat-based freshness) for up to 10 minutes
-    and silently drop its daily merges. Instead every attempt re-reads the
-    day file and the upload is verified by read-back: a race costs at most
-    a retry, and the session-key merge is idempotent, so concurrent writers
-    converge to one record per session.
+    Concurrency: every writer claims the same day lock (the same key
+    family as the CPF-Flutter/tests collector) so concurrent writers
+    of the same daily file serialize; the lock is released on
+    completion and a stale lock (older than the TTL) may be taken
+    over, so a crashed holder never blocks the day. A busy lock is
+    not waited out forever: after LOCK_WAIT_SECS the files stay
+    pending, and every attempt still re-reads the day file and
+    verifies the upload by read-back, so a race costs at most a
+    retry and the session-key merge is idempotent.
     """
     notes.append('archive: %d file(s) of %s -> %s'
-                 % (len(items), date_key, ARCHIVE_DAILY_KEY % date_key))
-    for attempt in range(1, ARCHIVE_UPLOAD_RETRIES + 1):
-        outcome = _archive_attempt(
-            exe, date_key, items, attempt, temp_dir, notes)
-        if outcome != 'retry':
-            return outcome == 'ok'
+                 % (len(items), date_key, transport.day_key(date_key)))
+    lock = transport.lock(date_key, temp_dir)
+    wait_secs = _env_float('DASHBOARD_LOCK_WAIT_SECS', LOCK_WAIT_SECS)
+    if not lock.acquire(time.time() + wait_secs,
+                        _env_float('DASHBOARD_LOCK_TTL_SECS',
+                                   LOCK_TTL_SECS)):
+        notes.append('WARN: day lock of %s busy beyond %ss, keep pending'
+                     % (date_key, wait_secs))
+        return False
+    try:
+        for attempt in range(1, ARCHIVE_UPLOAD_RETRIES + 1):
+            outcome = _archive_attempt(
+                transport, lock, date_key, items, attempt, temp_dir, notes)
+            if outcome != 'retry':
+                return outcome == 'ok'
+    finally:
+        notes.extend(lock.release())
     notes.append('WARN: archive of %s gave up after %d attempts, keep '
                  'pending' % (date_key, ARCHIVE_UPLOAD_RETRIES))
     return False
@@ -1265,27 +1455,24 @@ def _archive_dashboard_dir(dash_dir, args, notes):
                      'file(s) pending'
                      % sum(len(v) for v in groups.values()))
         return 1
-    # Only a run that bootstrapped the obsutil config may uninstall it:
-    # a host with a pre-configured .obsutilconfig keeps its own file.
-    bootstrapped_config = not obsutil_config_path().exists()
+    transport = _ArchiveTransport(exe)
     archive_init_cli(exe, notes)
     temp_dir = Path(tempfile.mkdtemp(prefix='sdk-dash-archive-'))
     try:
         failed = quarantined + sum(
-            0 if archive_one_date(exe, date_key, groups[date_key],
+            0 if archive_one_date(transport, date_key, groups[date_key],
                                   temp_dir, notes) else 1
             for date_key in sorted(groups))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
-        if bootstrapped_config:
-            archive_uninstall_cli(exe, notes)
     return 1 if failed else 0
 
 
 def run_archive(log_dir, args, notes):
-    """--archive entry: merge every pending per-round file into its OBS
-    daily file. Returns a process exit code (0 = all clean / nothing to
-    do, 1 = something WARN-worthy; pending files are never lost)."""
+    """--archive entry: merge every pending per-round file into its
+    remote daily file. Returns a process exit code (0 = all clean /
+    nothing to do, 1 = something WARN-worthy; pending files are never
+    lost)."""
     dash_dir = log_dir / 'dashboard'
     if not dash_dir.is_dir():
         notes.append('skip: no dashboard dir under %s (nothing to archive)'

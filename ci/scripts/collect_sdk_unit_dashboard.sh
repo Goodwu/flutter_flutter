@@ -5,7 +5,7 @@
 
 # 'Collect Dashboard Data' test-step entry: aggregate the execution logs
 # of one SDK unit-test round into a single framework-data record, then
-# merge every pending per-round copy into the OBS daily file
+# merge every pending per-round copy into the remote daily file
 # (cloud_test:// protocol, via the cipd `archive` CLI).
 # Non-fatal: any failure only prints a warning.
 
