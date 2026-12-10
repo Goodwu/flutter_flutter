@@ -33,6 +33,14 @@ export default class BinaryCodec implements MessageCodec<ArrayBuffer> {
   }
 
   /**
+   * Preserves null on the wire while retaining this codec's copy policy for
+   * present buffers. The existing decoder maps absent data to an empty buffer.
+   */
+  asNullable(): MessageCodec<ArrayBuffer | null, ArrayBuffer | null> {
+    return new NullableBinaryCodec(this);
+  }
+
+  /**
    * Encodes a binary message (no-op for binary codec).
    * @param message - The ArrayBuffer message to encode
    * @returns The same ArrayBuffer
@@ -54,5 +62,22 @@ export default class BinaryCodec implements MessageCodec<ArrayBuffer> {
     } else {
       return message.slice(0, message.byteLength);
     }
+  }
+}
+
+// Distinguish absence from a zero-byte payload only on opt-in.
+class NullableBinaryCodec implements MessageCodec<ArrayBuffer | null, ArrayBuffer | null> {
+  private readonly codec: BinaryCodec;
+
+  constructor(codec: BinaryCodec) {
+    this.codec = codec;
+  }
+
+  encodeMessage(message: ArrayBuffer | null): ArrayBuffer | null {
+    return message == null ? null : this.codec.encodeMessage(message);
+  }
+
+  decodeMessage(message: ArrayBuffer | null): ArrayBuffer | null {
+    return message == null ? null : this.codec.decodeMessage(message);
   }
 }

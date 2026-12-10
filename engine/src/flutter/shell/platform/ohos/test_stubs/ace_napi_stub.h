@@ -29,6 +29,7 @@ void StubNapiSetArrayLike(bool is_arraybuffer,
                           bool is_array,
                           bool is_typedarray);
 void StubNapiSetArraybufferData(void* data, size_t len);
+void StubNapiSetArraybufferState(bool detached, bool sendable);
 void StubNapiSetCbArgc(size_t argc);
 void StubNapiFailInt64OnCall(int nth);
 void StubNapiFailInt32OnCall(int nth);

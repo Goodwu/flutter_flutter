@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2023 Hunan OpenValley Digital Industry Development Co., Ltd. All rights reserved.
- * Use of this source code is governed by a BSD-style license that can be
- * found in the LICENSE_KHZG file.
+ * Copyright (c) 2023 Hunan OpenValley Digital Industry Development Co., Ltd.
+ * All rights reserved. Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE_KHZG file.
  */
 
 #include "flutter/fml/platform/ohos/napi_util.h"
@@ -159,7 +159,8 @@ int32_t GetString(napi_env env, napi_value arg, std::string& strValue) {
   // 读取字符串
   size_t copy_lenth = str_len + 1;
   std::vector<char> buff(copy_lenth);
-  status = napi_get_value_string_utf8(env, arg, static_cast<char*>(buff.data()), copy_lenth, &copy_lenth);
+  status = napi_get_value_string_utf8(env, arg, static_cast<char*>(buff.data()),
+                                      copy_lenth, &copy_lenth);
   if (status != napi_ok) {
     FML_DLOG(ERROR) << "Error get string:" << status;
     FML_DLOG(ERROR) << "result size:" << copy_lenth;
@@ -209,11 +210,27 @@ int32_t GetArrayBuffer(napi_env env,
                     << NapiGetLastError(env, status);
     return status;
   }
-  if (*message == nullptr) {
+  if (*message != nullptr) {
+    return kSuccess;
+  }
+  if (*lenth != 0) {
     return kErrorNull;
   }
 
-  return kSuccess;
+  // A transferred buffer has the same null data and zero
+  // length as a live empty buffer. The detach query only accepts ordinary
+  // ArrayBuffers; sendable ArrayBuffers are shared across threads.
+  bool sendable = false;
+  status = napi_is_sendable(env, arg, &sendable);
+  if (status != napi_ok || sendable) {
+    return status;
+  }
+  bool detached = false;
+  status = napi_is_detached_arraybuffer(env, arg, &detached);
+  if (status != napi_ok) {
+    return status;
+  }
+  return detached ? kErrorNull : kSuccess;
 }
 
 napi_value CreateArrayBuffer(napi_env env, void* inputData, size_t dataSize) {

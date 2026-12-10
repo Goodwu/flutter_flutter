@@ -8,6 +8,26 @@ import { describe, it, expect, Level } from '@ohos/hypium';
 import SendableBinaryCodec from '../../../../../main/ets/plugin/common/SendableBinaryCodec';
 
 export default function sendableBinaryCodecTest() {
+  describe('SendableBinaryCodec.asNullable', () => {
+    it('keeps null and empty distinct and retains direct or copy behavior', Level.LEVEL1, () => {
+      const empty = new ArrayBuffer(0);
+      const direct = new SendableBinaryCodec(true).asNullable();
+      const copy = new SendableBinaryCodec(false).asNullable();
+      expect(direct.encodeMessage(null)).assertEqual(null);
+      expect(copy.decodeMessage(null)).assertEqual(null);
+      expect(direct.decodeMessage(null)).assertEqual(null);
+      expect(direct.decodeMessage(empty)).assertEqual(empty);
+      const decoded = copy.decodeMessage(empty);
+      expect(decoded instanceof ArrayBuffer).assertTrue();
+      expect(decoded === empty).assertFalse();
+      const input = new ArrayBuffer(2);
+      new Uint8Array(input)[1] = 255;
+      const output = copy.decodeMessage(input);
+      expect(new Uint8Array(output!)[1]).assertEqual(255);
+      expect(copy.encodeMessage(input)).assertEqual(input);
+    });
+  });
+
   describe('SendableBinaryCodec.encodeMessage', () => {
     it('returns the same buffer instance (pass-through)', Level.LEVEL1, () => {
       const codec = new SendableBinaryCodec(false);

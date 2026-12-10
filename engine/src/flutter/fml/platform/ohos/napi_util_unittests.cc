@@ -28,6 +28,7 @@ void StubNapiSetArrayLike(bool is_arraybuffer,
                           bool is_array,
                           bool is_typedarray);
 void StubNapiSetArraybufferData(void* data, size_t len);
+void StubNapiSetArraybufferState(bool detached, bool sendable);
 void StubNapiSetCreateArraybufferValue(napi_value v);
 void StubNapiFailTypeof(napi_status s);
 void StubNapiFailStringUtf8(napi_status s, int skip);
@@ -253,12 +254,49 @@ TEST_F(NapiUtilTest, GetArrayBufferFailsOnInfo) {
             static_cast<int32_t>(napi_generic_failure));
 }
 
-TEST_F(NapiUtilTest, GetArrayBufferNullDataFails) {
+TEST_F(NapiUtilTest, GetArrayBufferRejectsScalarWithNoBackingData) {
+  StubNapiSetValuetype(napi_string);
+  StubNapiSetArrayLike(false, false, false);
+  void* data = nullptr;
+  size_t len = 0;
+  EXPECT_EQ(GetArrayBuffer(FakeEnv(), FakeValue(), &data, &len),
+            static_cast<int32_t>(napi_arraybuffer_expected));
+}
+
+TEST_F(NapiUtilTest, GetArrayBufferEmptyArrayBufferSucceeds) {
   StubNapiSetArrayLike(true, false, false);
   StubNapiSetArraybufferData(nullptr, 0);
   void* data = nullptr;
+  size_t len = 1;
+  EXPECT_EQ(GetArrayBuffer(FakeEnv(), FakeValue(), &data, &len), kSuccess);
+  EXPECT_EQ(len, 0u);
+}
+
+TEST_F(NapiUtilTest, GetArrayBufferNonEmptyNullDataFails) {
+  StubNapiSetArrayLike(true, false, false);
+  StubNapiSetArraybufferData(nullptr, 1);
+  void* data = nullptr;
   size_t len = 0;
   EXPECT_EQ(GetArrayBuffer(FakeEnv(), FakeValue(), &data, &len), kErrorNull);
+}
+
+TEST_F(NapiUtilTest, GetArrayBufferRejectsTransferredSource) {
+  StubNapiSetArrayLike(true, false, false);
+  StubNapiSetArraybufferData(nullptr, 0);
+  StubNapiSetArraybufferState(true, false);
+  void* data = nullptr;
+  size_t len = 0;
+  EXPECT_EQ(GetArrayBuffer(FakeEnv(), FakeValue(), &data, &len), kErrorNull);
+}
+
+TEST_F(NapiUtilTest, GetArrayBufferAcceptsEmptySendableBuffer) {
+  StubNapiSetArrayLike(true, false, false);
+  StubNapiSetArraybufferData(nullptr, 0);
+  StubNapiSetArraybufferState(false, true);
+  void* data = nullptr;
+  size_t len = 1;
+  EXPECT_EQ(GetArrayBuffer(FakeEnv(), FakeValue(), &data, &len), kSuccess);
+  EXPECT_EQ(len, 0u);
 }
 
 TEST_F(NapiUtilTest, GetArrayBufferSucceeds) {

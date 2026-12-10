@@ -10,7 +10,7 @@ import { TaskQueue } from './BinaryMessenger';
 import MessageCodec from './MessageCodec';
 import { BinaryMessenger } from './BinaryMessenger';
 import SendableBinaryMessageHandler from './SendableBinaryMessageHandler'
-import SendableMessageCodec from './SendableMessageCodec';
+import { SendableChannelCodec } from './SendableMessageCodec';
 import SendableMessageHandler from './SendableMessageHandler';
 
 /**
@@ -34,7 +34,7 @@ export default class BackgroundBasicMessageChannel<T> {
   public static CHANNEL_BUFFERS_CHANNEL = "dev.flutter/channel-buffers";
   private messenger: BinaryMessenger;
   private name: string;
-  private codec: SendableMessageCodec<T>;
+  private codec: SendableChannelCodec<T>;
   private taskQueue: TaskQueue;
 
   /**
@@ -44,7 +44,8 @@ export default class BackgroundBasicMessageChannel<T> {
    * @param codec - The SendableMessageCodec to use for encoding/decoding messages
    * @param taskQueue - Optional TaskQueue for background processing, defaults to a new background task queue
    */
-  constructor(messenger: BinaryMessenger, name: string, codec: SendableMessageCodec<T>, taskQueue?: TaskQueue) {
+  constructor(messenger: BinaryMessenger, name: string,
+    codec: SendableChannelCodec<T>, taskQueue?: TaskQueue) {
     this.messenger = messenger
     this.name = name
     this.codec = codec
@@ -98,14 +99,14 @@ export default class BackgroundBasicMessageChannel<T> {
  */
 class IncomingReplyHandler<T> implements BinaryReply {
   private callback: (reply: T) => void;
-  private codec: SendableMessageCodec<T>
+  private codec: SendableChannelCodec<T>
 
   /**
    * Constructs a new IncomingReplyHandler instance.
    * @param callback - The callback to invoke with the decoded reply
    * @param codec - The SendableMessageCodec to use for decoding
    */
-  constructor(callback: (reply: T) => void, codec: SendableMessageCodec<T>) {
+  constructor(callback: (reply: T) => void, codec: SendableChannelCodec<T>) {
     this.callback = callback
     this.codec = codec
   }
@@ -130,14 +131,14 @@ class IncomingReplyHandler<T> implements BinaryReply {
 @Sendable
 class IncomingSendableMessageHandler<T> implements SendableBinaryMessageHandler {
   private handler: SendableMessageHandler<T>
-  private codec: SendableMessageCodec<T>
+  private codec: SendableChannelCodec<T>
 
   /**
    * Constructs a new IncomingSendableMessageHandler instance.
    * @param handler - The SendableMessageHandler to delegate to
    * @param codec - The SendableMessageCodec to use for encoding/decoding
    */
-  constructor(handler: SendableMessageHandler<T>, codec: SendableMessageCodec<T>) {
+  constructor(handler: SendableMessageHandler<T>, codec: SendableChannelCodec<T>) {
     this.handler = handler;
     this.codec = codec
   }

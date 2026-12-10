@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <new>
+#include <optional>
 #include <string>
 #include <vector>
 #include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
@@ -25,6 +26,7 @@ napi_extended_error_info g_error_info = {
 // register call resolves to this stub's exported symbol, so every
 // registration is kept instead of only the latest one.
 constexpr size_t kMaxRegisteredNapiModules = 16;
+constexpr size_t kArrayBufferHandleTag = 6;
 
 struct NapiStubState {
   napi_valuetype valuetype = napi_undefined;
@@ -32,11 +34,13 @@ struct NapiStubState {
   const char* string_value = "";
   uint32_t array_length = 0;
   bool is_arraybuffer = false;
+  bool is_detached = false;
+  bool is_sendable = false;
   bool is_array = false;
   bool is_typedarray = false;
   void* arraybuffer_data = nullptr;
   size_t arraybuffer_len = 0;
-  napi_value create_arraybuffer_value = nullptr;
+  std::optional<napi_value> create_arraybuffer_value;
   napi_status fail_typeof = napi_ok;
   size_t cb_argc = 0;
   int fail_int64_on_call = 0;
@@ -318,7 +322,9 @@ napi_status napi_create_arraybuffer(napi_env /*env*/,
     }
   }
   if (result != nullptr) {
-    *result = g_napi_stub.create_arraybuffer_value;
+    // Successful creation yields a JS handle even for empty data.
+    *result = g_napi_stub.create_arraybuffer_value.value_or(
+        flutter::testing::FakeHandle<napi_value, kArrayBufferHandleTag>::get());
   }
   return napi_ok;
 }
@@ -446,6 +452,26 @@ napi_status napi_is_arraybuffer(napi_env /*env*/,
   return napi_ok;
 }
 
+napi_status napi_is_detached_arraybuffer(napi_env /*env*/,
+                                         napi_value /*value*/,
+                                         bool* result) {
+  if (result == nullptr || g_napi_stub.is_sendable) {
+    return napi_invalid_arg;
+  }
+  *result = g_napi_stub.is_detached;
+  return napi_ok;
+}
+
+napi_status napi_is_sendable(napi_env /*env*/,
+                             napi_value /*value*/,
+                             bool* result) {
+  if (result == nullptr) {
+    return napi_invalid_arg;
+  }
+  *result = g_napi_stub.is_sendable;
+  return napi_ok;
+}
+
 napi_status napi_is_typedarray(napi_env /*env*/,
                                napi_value /*value*/,
                                bool* result) {
@@ -495,6 +521,10 @@ napi_status napi_get_arraybuffer_info(napi_env /*env*/,
     napi_status s = g_napi_stub.fail_arraybuffer_info;
     g_napi_stub.fail_arraybuffer_info = napi_ok;
     return s;
+  }
+  // The SDK rejects non-buffers even when their size is zero.
+  if (!g_napi_stub.is_arraybuffer) {
+    return napi_arraybuffer_expected;
   }
   if (data != nullptr) {
     *data = g_napi_stub.arraybuffer_data;
@@ -896,6 +926,11 @@ extern "C" void StubNapiSetArrayLike(bool is_arraybuffer,
 extern "C" void StubNapiSetArraybufferData(void* data, size_t len) {
   g_napi_stub.arraybuffer_data = data;
   g_napi_stub.arraybuffer_len = len;
+}
+
+extern "C" void StubNapiSetArraybufferState(bool detached, bool sendable) {
+  g_napi_stub.is_detached = detached;
+  g_napi_stub.is_sendable = sendable;
 }
 
 extern "C" void StubNapiSetCbArgc(size_t argc) {
