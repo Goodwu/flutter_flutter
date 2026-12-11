@@ -137,6 +137,17 @@ collect_engine_artifacts() {
     local engine_bin_dir="$out_dir/$ohos_variant"
     local gtest_dir="$resource_dir/gtest/$ohos_variant"
 
+    # Daily_Version builds pass --coverage only to the profile arm64 tree
+    # (see compile_engine.sh), so flutter_ohos_unittests lives only there;
+    # pin the collection to it instead of the random mode selection.
+    if [[ "${version_type:-}" == "Daily_Version" ]]; then
+        build_mode="profile"
+        ohos_variant="ohos_${build_mode}_arm64"
+        engine_bin_dir="$out_dir/$ohos_variant"
+        gtest_dir="$resource_dir/gtest/$ohos_variant"
+        log_info "Daily_Version: collecting gtest artifacts from the profile build"
+    fi
+
     local unittest_bin="$engine_bin_dir/flutter_ohos_unittests"
     if [[ ! -f "$unittest_bin" ]]; then
         log_warn "flutter_ohos_unittests not found: $unittest_bin, skip collecting gtest artifacts"
