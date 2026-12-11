@@ -36,11 +36,11 @@ compile_engine() {
         exit 1
     }
 
-    if [[ -z "${PR_URL:-}" ]]; then
+    if [[ -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
         run_cmd "save_mtime out $ARCHIVE_DIR/restore_mtimes.sh"
     fi
 
-    if [[ -d "out" ]] && [[ -z "${PR_URL:-}" ]]; then
+    if [[ -d "out" && -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
         (cp -a out/. "$ARCHIVE_DIR/out" &)
     fi
 }

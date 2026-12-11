@@ -15,6 +15,12 @@ upload_to_cloud() {
         exit 0
     fi
 
+    # Only master version builds upload engine outputs to the cloud
+    if [[ "${version_type:-}" != "Master_Version" ]]; then
+        log_info "Daily build detected, skipping upload to cloud"
+        exit 0
+    fi
+
     local target_branch="$1"
     local artifacts_url="https://cidownload.openharmony.cn/version/$version_type/$component/$VERSION_DATE/version-$version_type-$component-$VERSION_DATE-$component.tar.gz"
 

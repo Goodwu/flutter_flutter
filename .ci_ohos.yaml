@@ -118,12 +118,6 @@ preparation_steps:
 
 # Compilation steps - executed in order
 compilation_steps:
-  - name: Pack Flutter
-    script: ci/scripts/pack_flutter.sh
-    description: Pack Flutter SDK
-    args: ["$TARGET_BRANCH"]
-    required: true
-
   - name: Install dependencies
     script: ci/scripts/gclient_sync.sh
     description: Install project dependencies
