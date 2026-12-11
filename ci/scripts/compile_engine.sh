@@ -17,10 +17,45 @@ compile_engine() {
         log_info "Daily build detected - performing full compilation"
         # Delete all .har packages before full compilation
         run_cmd "find ./src/out -name '*.har' -delete"
-        if ! run_cmd "./ohos && ./ohos --ohos-cpu x64"; then
+        # Full compilation, split into three parallel ./ohos routes (arm64,
+        # x64, host) instead of the serial pair "./ohos && ./ohos
+        # --ohos-cpu x64": same product set, minus the redundant host
+        # re-run of the second call. The host route is the only writer of
+        # the host_* directories, so no two routes ever collide there.
+        # Daily_Version passes --coverage/--no-lto to the profile arm64
+        # tree only: ohos.py then appends the flutter_ohos_unittests
+        # target, which prepare_tests.sh collects for the smoke test.
+        # Master_Version keeps the plain (non-coverage) profile tree.
+        local profile_gn_args=""
+        if [[ "${version_type:-}" == "Daily_Version" ]]; then
+            profile_gn_args='-g "\--coverage \--no-lto"'
+        fi
+        local split_start=$SECONDS
+        local arm64_rc=0
+        local x64_rc=0
+        local host_rc=0
+        log_info "Split build: arm64, x64 and host routes starting in parallel"
+        (
+            run_cmd "./ohos -t debug -n config compile" &&
+            run_cmd "./ohos -t profile $profile_gn_args -n config compile" &&
+            run_cmd "./ohos -t release -n config compile"
+        ) &
+        local arm64_pid=$!
+        run_cmd "./ohos --ohos-cpu x64 -n config compile" &
+        local x64_pid=$!
+        run_cmd "./ohos -n host" &
+        local host_pid=$!
+        wait "$arm64_pid" || arm64_rc=$?
+        log_info "Split build: arm64 route finished (rc=$arm64_rc) after $((SECONDS - split_start))s"
+        wait "$x64_pid" || x64_rc=$?
+        log_info "Split build: x64 route finished (rc=$x64_rc) after $((SECONDS - split_start))s"
+        wait "$host_pid" || host_rc=$?
+        log_info "Split build: host route finished (rc=$host_rc) after $((SECONDS - split_start))s"
+        if [[ $arm64_rc -ne 0 || $x64_rc -ne 0 || $host_rc -ne 0 ]]; then
             log_error "Full engine compilation failed"
             exit 1
         fi
+        log_info "Split build: finished in $((SECONDS - split_start))s"
     else
         readonly BUILD_MODE="profile"
         log_info "Compiling engine in $BUILD_MODE mode"
@@ -36,11 +71,11 @@ compile_engine() {
         exit 1
     }
 
-    if [[ -z "${PR_URL:-}" ]]; then
+    if [[ -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
         run_cmd "save_mtime out $ARCHIVE_DIR/restore_mtimes.sh"
     fi
 
-    if [[ -d "out" ]] && [[ -z "${PR_URL:-}" ]]; then
+    if [[ -d "out" && -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
         (cp -a out/. "$ARCHIVE_DIR/out" &)
     fi
 }

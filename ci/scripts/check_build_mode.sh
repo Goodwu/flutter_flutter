@@ -46,15 +46,6 @@ check_build_mode() {
     log_info "Initializing archive"
     run_cmd "archive init"
 
-    # Thursday early morning -> full build
-    local day_of_week
-    local hour
-    day_of_week=$(date +%u)
-    hour=$(date +%H)
-    if [[ "$day_of_week" -eq 4 && "10#$hour" -lt 9 ]]; then
-        set_full_build "Today is Thursday and before 9 AM, triggering full build"
-    fi
-
     local src_path="$PROJECT_DIR/$src_dir"
     local root_path="$PROJECT_DIR/$root_dir"
 
@@ -81,21 +72,19 @@ check_build_mode() {
         set_full_build "DEPS or DEPS_ohos file has been modified"
     fi
 
-    # Release version: check DEPS changes against local version
-    if [[ "${version_type:-}" == "Master_Version" ]]; then
-        local last_version_file="$PROJECT_DIR/${flutter_dir}/bin/internal/engine.ohos.har.version"
-        if [[ ! -f "$last_version_file" ]]; then
-            set_full_build "Local version file not found: $last_version_file"
-        fi
-        local last_version
-        last_version=$(cat "$last_version_file")
-        if [[ -z "$last_version" ]]; then
-            set_full_build "Local version file is empty"
-        fi
-        log_info "Last version: $last_version"
-        if check_deps_changed "$last_version" "$root_path"; then
-            set_full_build "DEPS or DEPS_ohos file has been modified (release version)"
-        fi
+    # Check DEPS changes against local version
+    local last_version_file="$PROJECT_DIR/${flutter_dir}/bin/internal/engine.ohos.har.version"
+    if [[ ! -f "$last_version_file" ]]; then
+        set_full_build "Local version file not found: $last_version_file"
+    fi
+    local last_version
+    last_version=$(cat "$last_version_file")
+    if [[ -z "$last_version" ]]; then
+        set_full_build "Local version file is empty"
+    fi
+    log_info "Last version: $last_version"
+    if check_deps_changed "$last_version" "$root_path"; then
+        set_full_build "DEPS or DEPS_ohos file has been modified (release version)"
     fi
 }
 

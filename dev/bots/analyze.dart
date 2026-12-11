@@ -2788,7 +2788,6 @@ const Set<String> kExecutableAllowlist = <String>{
   'ci/scripts/mac_x86/mac_x86_package.sh',
   'ci/scripts/mac_x86/mac_x86_publish.sh',
   'ci/scripts/mac_x86/mac_x86_sync.sh',
-  'ci/scripts/pack_flutter.sh',
   'ci/scripts/patch_tests_for_ohos.sh',
   'ci/scripts/prepare_cipd.sh',
   'ci/scripts/prepare_openharmony_sdk.sh',

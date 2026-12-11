@@ -21,6 +21,13 @@ restore_engine_mtimes() {
         exit 0
     fi
 
+    # Engine outputs are only collected/restored/archived for master version
+    # builds; daily rounds always compile from scratch.
+    if [[ "${version_type:-}" != "Master_Version" ]]; then
+        log_info "Daily build detected, skipping mtime restoration"
+        exit 0
+    fi
+
     if [[ -f "$BUILD_INSTRUCTION" ]]; then
         log_info "Full build mode detected, skipping mtime restoration"
         exit 0
