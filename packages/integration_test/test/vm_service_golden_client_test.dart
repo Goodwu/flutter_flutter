@@ -33,6 +33,49 @@ void main() {
         isInstanceOf<integration_test.VmServiceProxyGoldenFileComparator>(),
       );
     }, testOn: 'ios || android');
+
+    test('classifies OHOS as a device platform', () {
+      // The host test runner cannot swap io.Platform, so the platform
+      // classification is asserted directly. OHOS devices must install the
+      // proxy comparator: treating them as hosts made golden comparisons
+      // fall back to the default comparator, which tried to read goldens
+      // from the device's own file system and failed with a misleading
+      // permission error.
+      expect(
+        integration_test.VmServiceProxyGoldenFileComparator.isDevicePlatform(
+          isAndroid: false,
+          isIOS: false,
+          isOhos: true,
+        ),
+        isTrue,
+      );
+      // Existing device platforms remain device platforms.
+      expect(
+        integration_test.VmServiceProxyGoldenFileComparator.isDevicePlatform(
+          isAndroid: true,
+          isIOS: false,
+          isOhos: false,
+        ),
+        isTrue,
+      );
+      expect(
+        integration_test.VmServiceProxyGoldenFileComparator.isDevicePlatform(
+          isAndroid: false,
+          isIOS: true,
+          isOhos: false,
+        ),
+        isTrue,
+      );
+      // Host (desktop) platforms remain hosts.
+      expect(
+        integration_test.VmServiceProxyGoldenFileComparator.isDevicePlatform(
+          isAndroid: false,
+          isIOS: false,
+          isOhos: false,
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('handleEvent', () {

@@ -81,7 +81,40 @@ final class VmServiceProxyGoldenFileComparator extends GoldenFileComparator {
     if (kIsWeb) {
       return false;
     }
-    return !io.Platform.isAndroid && !io.Platform.isIOS;
+    return !isDevicePlatform(
+      isAndroid: io.Platform.isAndroid,
+      isIOS: io.Platform.isIOS,
+      isOhos: io.Platform.operatingSystem == 'ohos',
+    );
+  }
+
+  /// Whether the given platform flags describe a mobile device platform,
+  /// where golden files are not available on the local file system and must
+  /// be proxied to the host test runner over the VM service.
+  ///
+  /// OHOS is a device platform. Before it was recognized here, OHOS devices
+  /// were misclassified as hosts, and golden comparisons fell back to the
+  /// default comparator, which tried to read the goldens directory from the
+  /// device's own file system and failed with a misleading `Permission
+  /// denied` error.
+  ///
+  /// Note: OHOS is detected by comparing `io.Platform.operatingSystem` to
+  /// `'ohos'` rather than via the fork's `io.Platform.isOhos` getter. The
+  /// getter exists in the analyzer-visible OHOS fork of the Dart SDK, but
+  /// not in every runtime that executes this code — the host
+  /// `flutter_tester` (built from the upstream-pinned engine) throws
+  /// `NoSuchMethodError` on it — while `operatingSystem` is available in
+  /// every `dart:io` runtime and is exactly what `isOhos` is defined as in
+  /// the fork.
+  ///
+  /// Used by [useIfRunningOnDevice]; visible for testing.
+  @visibleForTesting
+  static bool isDevicePlatform({
+    required bool isAndroid,
+    required bool isIOS,
+    required bool isOhos,
+  }) {
+    return isAndroid || isIOS || isOhos;
   }
 
   static void _assertNotRunningOnFuchsia() {
