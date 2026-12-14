@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:convert';
+
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
@@ -539,6 +541,292 @@ void main() {
       ProcessManager: () => FakeProcessManager.any(),
     },
   );
+
+  testUsingContext(
+    'installApp prefers the signed remote HSP over an unsigned ohpm artifact',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libfoo_hsp']);
+      final File unsignedHsp = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@1/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      final File signedHsp = fs.file(
+        '/app/ohos/build/cache/default/remote_hsp/libfoo_hsp@1/libfoo_hsp-signed.hsp',
+      )..createSync(recursive: true);
+      _writePackageIdentity(unsignedHsp, 'libfoo_hsp', '1.0.0');
+      _writeRemoteHspIdentity(signedHsp, 'libfoo_hsp', '1.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'libfoo_hsp': <String>['1.0.0'],
+      });
+      final processManager = FakeProcessManager.list(
+        _successfulInstallCommands(hapFile: hapFile, hspFiles: <File>[signedHsp]),
+      );
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      expect(await device.installApp(hap), true);
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp uses exact remote HSP paths from hvigor metadata with a nested entry',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      const entryPath = '/app/ohos/modules/entry';
+      final File remoteHsp = fs.file(
+        '/app/ohos/build/cache/default/remote_hsp/libfoo_hsp@1/libfoo_hsp-signed.hsp',
+      )..createSync(recursive: true);
+      fs
+          .directory('$entryPath/build/default/intermediates/hap_metadata/default')
+          .childFile('output_metadata.json')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode(<Object?>[
+            <String, Object?>{
+              'hapName': hapFile.basename,
+              'dependRemoteHsps': <Object?>[
+                <String, Object?>{'hspName': 'libfoo_hsp-signed.hsp', 'hspPath': remoteHsp.path},
+              ],
+            },
+          ]),
+        );
+      final processManager = FakeProcessManager.list(
+        _successfulInstallCommands(hapFile: hapFile, hspFiles: <File>[remoteHsp]),
+      );
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos', entryPath: entryPath);
+
+      expect(await device.installApp(hap), true);
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp pushes registered and ohpm HSPs without duplicating the registered module',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libreg', 'libfoo_hsp']);
+      final File registeredHsp = fs.file(
+        '/app/ohos/libreg/build/default/outputs/default/libreg-default-signed.hsp',
+      )..createSync(recursive: true);
+      final File ohpmHsp = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@1/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      _writePackageIdentity(ohpmHsp, 'libfoo_hsp', '1.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'libfoo_hsp': <String>['1.0.0'],
+      });
+      final processManager = FakeProcessManager.list(
+        _successfulInstallCommands(hapFile: hapFile, hspFiles: <File>[registeredHsp, ohpmHsp]),
+      );
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(
+        hapFile,
+        ohosRoot: '/app/ohos',
+        registeredHspModuleNames: <String>['libreg'],
+      );
+
+      expect(await device.installApp(hap), true);
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp reports a missing HSP instead of matching prefixes or another flavor',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libfoo_hsp']);
+      fs.file('/app/ohos/oh_modules/libfoo_hsp-extra.hsp').createSync(recursive: true);
+      fs.file('/app/ohos/oh_modules/libfoo_hsp-other-signed.hsp').createSync(recursive: true);
+      final processManager = FakeProcessManager.list(<FakeCommand>[_appNotInstalledCommand()]);
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      await expectLater(device.installApp(hap), throwsToolExit(message: 'libfoo_hsp'));
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp reports ambiguous HSP candidates',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libfoo_hsp']);
+      final File hsp1 = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@1/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      final File hsp2 = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@2/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      _writePackageIdentity(hsp1, 'libfoo_hsp', '1.0.0');
+      _writePackageIdentity(hsp2, 'libfoo_hsp', '2.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'libfoo_hsp': <String>['1.0.0', '2.0.0'],
+      });
+      final processManager = FakeProcessManager.list(<FakeCommand>[_appNotInstalledCommand()]);
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      await expectLater(device.installApp(hap), throwsToolExit(message: 'Multiple .hsp files'));
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp falls back when hvigor metadata has no remote HSPs',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libfoo_hsp']);
+      _writeHvigorMetadata('/app/ohos/entry', hapFile, const <File>[]);
+      final File ohpmHsp = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@1/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      _writePackageIdentity(ohpmHsp, 'libfoo_hsp', '1.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'libfoo_hsp': <String>['1.0.0'],
+      });
+      final processManager = FakeProcessManager.list(
+        _successfulInstallCommands(hapFile: hapFile, hspFiles: <File>[ohpmHsp]),
+      );
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      expect(await device.installApp(hap), true);
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp falls back when hvigor metadata only covers some HSPs',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['foo', 'bar']);
+      final File fooHsp = fs.file('/app/ohos/build/cache/default/remote_hsp/foo@1/foo-signed.hsp')
+        ..createSync(recursive: true);
+      final File barHsp = fs.file('/app/ohos/oh_modules/.ohpm/bar@1/oh_modules/bar/bar.hsp')
+        ..createSync(recursive: true);
+      _writeRemoteHspIdentity(fooHsp, 'foo', '1.0.0');
+      _writePackageIdentity(barHsp, 'bar', '1.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'foo': <String>['1.0.0'],
+        'bar': <String>['1.0.0'],
+      });
+      _writeHvigorMetadata('/app/ohos/entry', hapFile, <File>[fooHsp]);
+      final processManager = FakeProcessManager.list(
+        _successfulInstallCommands(hapFile: hapFile, hspFiles: <File>[fooHsp, barHsp]),
+      );
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      expect(await device.installApp(hap), true);
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
+
+  testUsingContext(
+    'installApp rejects an HSP version not selected by the lockfile',
+    () async {
+      final FileSystem fs = globals.fs;
+      final File hapFile = _createBuiltHapFile();
+      _writeModuleDependencies('/app/ohos/entry', <String>['libfoo_hsp']);
+      final File staleHsp = fs.file(
+        '/app/ohos/oh_modules/.ohpm/libfoo_hsp@1/oh_modules/libfoo_hsp/libfoo_hsp.hsp',
+      )..createSync(recursive: true);
+      _writePackageIdentity(staleHsp, 'libfoo_hsp', '1.0.0');
+      _writeLockedPackageVersions(<String, List<String>>{
+        'libfoo_hsp': <String>['2.0.0'],
+      });
+      final processManager = FakeProcessManager.list(<FakeCommand>[_appNotInstalledCommand()]);
+      final device = OhosDevice(
+        '123',
+        logger: BufferLogger.test(),
+        processManager: processManager,
+        ohosSdk: _FakeHarmonySdk(),
+      );
+      final OhosHap hap = _createDependentHap(hapFile, ohosRoot: '/app/ohos');
+
+      await expectLater(
+        device.installApp(hap),
+        throwsToolExit(message: 'artifact version 1.0.0, expected 2.0.0'),
+      );
+      expect(processManager, hasNoRemainingExpectations);
+    },
+    overrides: <Type, Generator>{
+      FileSystem: () => MemoryFileSystem.test(),
+      ProcessManager: () => FakeProcessManager.any(),
+    },
+  );
 }
 
 /// Sample `hidumper --mem <pid>` output modeled on the real-device capture
@@ -682,6 +970,199 @@ List<FakeCommand> _launchSequence(List<String> extra, {bool debugLaunch = false}
       stdout: 'start ability successfully.',
     ),
   ];
+}
+
+File _createBuiltHapFile() {
+  return globals.fs.file('/app/build/ohos/hap/entry-default-signed.hap')
+    ..createSync(recursive: true);
+}
+
+void _writeModuleDependencies(String entryPath, List<String> moduleNames) {
+  globals.fs
+      .directory('$entryPath/build/default/intermediates/process_profile/default')
+      .childFile('module.json')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'module': <String, Object?>{
+          'name': 'entry',
+          'dependencies': <Object?>[
+            for (final String name in moduleNames)
+              <String, Object?>{'moduleName': name, 'versionCode': 1},
+          ],
+        },
+      }),
+    );
+}
+
+void _writeHvigorMetadata(String entryPath, File hapFile, List<File> hspFiles) {
+  globals.fs
+      .directory('$entryPath/build/default/intermediates/hap_metadata/default')
+      .childFile('output_metadata.json')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(
+      jsonEncode(<Object?>[
+        <String, Object?>{
+          'hapName': hapFile.basename,
+          'dependRemoteHsps': <Object?>[
+            for (final File hspFile in hspFiles)
+              <String, Object?>{'hspName': hspFile.basename, 'hspPath': hspFile.path},
+          ],
+        },
+      ]),
+    );
+}
+
+void _writePackageIdentity(File hspFile, String name, String version) {
+  hspFile.parent.childFile('oh-package.json5')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(jsonEncode(<String, Object?>{'name': name, 'version': version}));
+}
+
+void _writeRemoteHspIdentity(File hspFile, String name, String version) {
+  hspFile.parent.parent.childFile('remoteHspCache.json')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'signedRemoteHsps': <String, Object?>{
+          '$name@$version': <String, Object?>{
+            'hspFileName': hspFile.basename,
+            'version': version,
+            'signedHspPath': hspFile.path,
+          },
+        },
+      }),
+    );
+}
+
+void _writeLockedPackageVersions(Map<String, List<String>> packages) {
+  final lockPackages = <String, Object?>{};
+  for (final MapEntry<String, List<String>> entry in packages.entries) {
+    for (final String version in entry.value) {
+      lockPackages['${entry.key}@$version'] = <String, Object?>{
+        'name': entry.key,
+        'version': version,
+      };
+    }
+  }
+  globals.fs.file('/app/ohos/entry/oh-package-lock.json5')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(jsonEncode(<String, Object?>{'packages': lockPackages}));
+}
+
+FakeCommand _appNotInstalledCommand() {
+  return const FakeCommand(
+    command: <String>['hdc', '-t', '123', 'shell', '"bm dump -n com.example.test"'],
+    stdout: 'error: failed to get information',
+  );
+}
+
+List<FakeCommand> _successfulInstallCommands({
+  required File hapFile,
+  List<File> hspFiles = const <File>[],
+}) {
+  return <FakeCommand>[
+    _appNotInstalledCommand(),
+    const FakeCommand(
+      command: <String>[
+        'hdc',
+        '-t',
+        '123',
+        'shell',
+        'rm',
+        '-rf',
+        'data/local/tmp/flutterInstallTemp',
+      ],
+    ),
+    const FakeCommand(
+      command: <String>['hdc', '-t', '123', 'shell', 'mkdir', 'data/local/tmp/flutterInstallTemp'],
+    ),
+    for (final File hspFile in hspFiles)
+      FakeCommand(
+        command: <String>[
+          'hdc',
+          '-t',
+          '123',
+          'file',
+          'send',
+          hspFile.path,
+          'data/local/tmp/flutterInstallTemp',
+        ],
+      ),
+    FakeCommand(
+      command: <String>[
+        'hdc',
+        '-t',
+        '123',
+        'file',
+        'send',
+        hapFile.path,
+        'data/local/tmp/flutterInstallTemp',
+      ],
+    ),
+    const FakeCommand(
+      command: <String>[
+        'hdc',
+        '-t',
+        '123',
+        'shell',
+        'bm',
+        'install',
+        '-p',
+        'data/local/tmp/flutterInstallTemp',
+      ],
+      stdout: 'install bundle successfully.',
+    ),
+    const FakeCommand(
+      command: <String>[
+        'hdc',
+        '-t',
+        '123',
+        'shell',
+        'rm',
+        '-rf',
+        'data/local/tmp/flutterInstallTemp',
+      ],
+    ),
+  ];
+}
+
+OhosHap _createDependentHap(
+  File hapFile, {
+  required String ohosRoot,
+  String entryPath = '/app/ohos/entry',
+  List<String> registeredHspModuleNames = const <String>[],
+}) {
+  final appInfo = AppInfo('com.example.test', 1, '1.0.0');
+  final entryModule = OhosModule(
+    name: 'entry',
+    srcPath: entryPath,
+    isEntry: true,
+    mainElement: 'EntryAbility',
+    type: OhosModuleType.entry,
+    flavor: 'default',
+  );
+  final registeredModules = <OhosModule>[
+    for (final String name in registeredHspModuleNames)
+      OhosModule(
+        name: name,
+        srcPath: '$ohosRoot/$name',
+        isEntry: false,
+        mainElement: null,
+        type: OhosModuleType.shared,
+        flavor: 'default',
+      ),
+  ];
+  final moduleInfo = ModuleInfo(<OhosModule>[entryModule, ...registeredModules]);
+  final buildData = OhosBuildData(
+    appInfo,
+    moduleInfo,
+    12,
+    null,
+    ohosRoot: globals.fs.directory(ohosRoot),
+  );
+
+  return OhosHap(id: 'com.example.test', applicationPackage: hapFile, ohosBuildData: buildData);
 }
 
 OhosHap _createTestHap() {

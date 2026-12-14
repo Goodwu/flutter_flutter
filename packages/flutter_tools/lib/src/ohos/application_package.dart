@@ -86,12 +86,13 @@ class OhosHap extends ApplicationPackage implements PrebuiltApplicationPackage {
 
 /// OpenHarmony的构建信息
 class OhosBuildData {
-  OhosBuildData(this.appInfo, this.moduleInfo, this.apiVersion, this.products);
+  OhosBuildData(this.appInfo, this.moduleInfo, this.apiVersion, this.products, {this.ohosRoot});
 
   late AppInfo? appInfo;
   late ModuleInfo moduleInfo;
   late int apiVersion;
   List<dynamic>? products;
+  final Directory? ohosRoot;
 
   bool get hasEntryModule => false;
 
@@ -101,6 +102,206 @@ class OhosBuildData {
 
   List<OhosModule> get hspModules {
     return moduleInfo.moduleList.where((OhosModule e) => e.type == OhosModuleType.shared).toList();
+  }
+
+  List<File> findDependentHspFiles({required File hapFile}) {
+    final OhosModule? entryModule = moduleInfo.entryModule;
+    if (entryModule == null) {
+      return const <File>[];
+    }
+
+    final List<File>? metadataFiles = _readMetadataDependentHspFiles(entryModule, hapFile);
+    final String flavor = entryModule.flavor;
+    final registeredModuleNames = <String>{for (final OhosModule module in hspModules) module.name};
+    final Set<String> moduleDependencyNames = _parseModuleJsonDependencyNames(
+      _processedModuleJson(entryModule),
+    );
+    final sharedNames = <String>{
+      ...moduleDependencyNames,
+      ..._parsePackInfoSharedNames(hapFile.parent.childFile('pack.info')),
+      ..._parsePackInfoSharedNames(_entryOutputsPackInfo(entryModule)),
+    };
+    bool isRegistered(String name) {
+      return registeredModuleNames.contains(name) ||
+          registeredModuleNames.any((String moduleName) => name == '$moduleName-$flavor');
+    }
+
+    moduleDependencyNames.removeWhere(isRegistered);
+    sharedNames.removeWhere(isRegistered);
+    if (sharedNames.isEmpty) {
+      return metadataFiles ?? const <File>[];
+    }
+    final requiredNames = moduleDependencyNames.isEmpty ? sharedNames : moduleDependencyNames;
+    if (metadataFiles != null &&
+        _metadataCoversDependencies(metadataFiles, requiredNames, flavor)) {
+      return metadataFiles;
+    }
+
+    final Directory? root = ohosRoot;
+    if (root == null) {
+      throwToolExit('Cannot locate ohpm HSP dependencies without the OHOS project root.');
+    }
+    final Directory remoteHspDirectory = root
+        .childDirectory('build')
+        .childDirectory('cache')
+        .childDirectory(flavor)
+        .childDirectory('remote_hsp');
+    final scanDirectories = <Directory>[
+      remoteHspDirectory,
+      root.childDirectory('oh_modules'),
+      globals.fs.directory(entryModule.srcPath).childDirectory('oh_modules'),
+    ];
+    final rawCandidates = <String, Set<File>>{
+      for (final String name in sharedNames) name: <File>{},
+    };
+    final expectedFileNames = <String, Set<String>>{
+      for (final String name in sharedNames) name: _hspFileNames(name, flavor),
+    };
+    for (final directory in scanDirectories) {
+      if (!directory.existsSync()) {
+        continue;
+      }
+      for (final FileSystemEntity entity in directory.listSync(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File || !entity.path.endsWith('.hsp')) {
+          continue;
+        }
+        final String basename = globals.fs.path.basename(entity.path);
+        for (final name in sharedNames) {
+          if (expectedFileNames[name]!.contains(basename)) {
+            rawCandidates[name]!.add(entity);
+          }
+        }
+      }
+    }
+
+    final Map<String, Set<String>> lockedVersions = _readLockedPackageVersions(entryModule, root);
+    final Map<String, _HspPackageIdentity> remoteIdentities = _readRemoteHspIdentities(
+      remoteHspDirectory,
+      root,
+    );
+    final candidates = <String, Set<File>>{for (final String name in sharedNames) name: <File>{}};
+    final rejectedCandidates = <String>{};
+    for (final name in sharedNames) {
+      for (final File file in rawCandidates[name]!) {
+        final String? issue = _candidateVersionIssue(file, lockedVersions, remoteIdentities);
+        if (issue == null) {
+          candidates[name]!.add(file);
+        } else {
+          rejectedCandidates.add('${file.path} ($issue)');
+        }
+      }
+    }
+
+    final List<String> missing =
+        sharedNames.where((String name) => candidates[name]!.isEmpty).toList()..sort();
+    if (missing.isNotEmpty) {
+      throwToolExit(
+        'The built hap depends on shared module(s) ${missing.join(', ')}, but no matching '
+        '.hsp file for the current ohpm resolution was found. Ensure the ohpm package contains '
+        'a prebuilt .hsp, then run `ohpm install --all` and rebuild. Searched: '
+        '${scanDirectories.map((Directory directory) => directory.path).join(', ')}.'
+        '${rejectedCandidates.isEmpty ? '' : ' Rejected artifact(s): ${(rejectedCandidates.toList()..sort()).join(', ')}.'}',
+      );
+    }
+
+    final selected = <File>{};
+    for (final name in sharedNames) {
+      final List<File> ranked = candidates[name]!.toList()
+        ..sort((File a, File b) {
+          final int scoreComparison = _hspCandidateScore(
+            b,
+            remoteHspDirectory,
+          ).compareTo(_hspCandidateScore(a, remoteHspDirectory));
+          return scoreComparison != 0 ? scoreComparison : a.path.compareTo(b.path);
+        });
+      final int bestScore = _hspCandidateScore(ranked.first, remoteHspDirectory);
+      final List<File> best = ranked
+          .where((File file) => _hspCandidateScore(file, remoteHspDirectory) == bestScore)
+          .toList();
+      if (best.length > 1) {
+        throwToolExit(
+          'Multiple .hsp files match shared module $name for flavor $flavor: '
+          '${best.map((File file) => file.path).join(', ')}. '
+          'Remove stale ohpm/build outputs and rebuild.',
+        );
+      }
+      selected.add(best.single);
+    }
+    return selected.toList()..sort((File a, File b) => a.path.compareTo(b.path));
+  }
+
+  List<File>? _readMetadataDependentHspFiles(OhosModule entryModule, File hapFile) {
+    final File metadataFile = globals.fs
+        .directory(entryModule.srcPath)
+        .childDirectory('build')
+        .childDirectory(entryModule.flavor)
+        .childDirectory('intermediates')
+        .childDirectory('hap_metadata')
+        .childDirectory(entryModule.flavor)
+        .childFile('output_metadata.json');
+    if (!metadataFile.existsSync()) {
+      return null;
+    }
+    final Object? metadata = _decodeJsonFile(metadataFile);
+    if (metadata is! List<dynamic>) {
+      return null;
+    }
+    for (final Object? item in metadata) {
+      if (item is! Map<String, dynamic> || item['hapName'] != hapFile.basename) {
+        continue;
+      }
+      final dynamic dependencies = item['dependRemoteHsps'];
+      if (dependencies is! List<dynamic>) {
+        return null;
+      }
+      final files = <File>{};
+      for (final Object? dependency in dependencies) {
+        if (dependency is! Map<String, dynamic>) {
+          return null;
+        }
+        final dynamic hspPath = dependency['hspPath'];
+        if (hspPath is! String || hspPath.isEmpty) {
+          return null;
+        }
+        final Directory? root = ohosRoot;
+        if (!globals.fs.path.isAbsolute(hspPath) && root == null) {
+          throwToolExit('Cannot resolve relative ohpm HSP path without the OHOS project root.');
+        }
+        final File file = globals.fs.file(
+          globals.fs.path.isAbsolute(hspPath) ? hspPath : globals.fs.path.join(root!.path, hspPath),
+        );
+        if (!file.existsSync() || !file.path.endsWith('.hsp')) {
+          return null;
+        }
+        files.add(file);
+      }
+      return files.toList()..sort((File a, File b) => a.path.compareTo(b.path));
+    }
+    return null;
+  }
+
+  File _processedModuleJson(OhosModule entryModule) {
+    return globals.fs
+        .directory(entryModule.srcPath)
+        .childDirectory('build')
+        .childDirectory(entryModule.flavor)
+        .childDirectory('intermediates')
+        .childDirectory('process_profile')
+        .childDirectory(entryModule.flavor)
+        .childFile('module.json');
+  }
+
+  File _entryOutputsPackInfo(OhosModule entryModule) {
+    return globals.fs
+        .directory(entryModule.srcPath)
+        .childDirectory('build')
+        .childDirectory(entryModule.flavor)
+        .childDirectory('outputs')
+        .childDirectory(entryModule.flavor)
+        .childFile('pack.info');
   }
 
   static OhosBuildData parseOhosBuildData(OhosProject ohosProject, Logger? logger) {
@@ -144,8 +345,240 @@ class OhosBuildData {
     } on Exception catch (err) {
       throwToolExit('Parse ohos build-profile.json5 error: $err');
     }
-    return OhosBuildData(appInfo, moduleInfo, apiVersion, products);
+    return OhosBuildData(appInfo, moduleInfo, apiVersion, products, ohosRoot: ohosProject.ohosRoot);
   }
+}
+
+Object? _decodeJsonFile(File file) {
+  try {
+    return jsonDecode(file.readAsStringSync());
+  } on Exception catch (error) {
+    throwToolExit('Failed to parse ${file.path}: $error');
+  }
+}
+
+Set<String> _parsePackInfoSharedNames(File packInfoFile) {
+  if (!packInfoFile.existsSync()) {
+    return <String>{};
+  }
+  final Object? packInfo = _decodeJsonFile(packInfoFile);
+  final names = <String>{};
+  if (packInfo is! Map<String, dynamic>) {
+    return names;
+  }
+  final dynamic summary = packInfo['summary'];
+  if (summary is Map<String, dynamic>) {
+    final dynamic modules = summary['modules'];
+    if (modules is List<dynamic>) {
+      for (final Object? module in modules) {
+        if (module is! Map<String, dynamic>) {
+          continue;
+        }
+        final dynamic distro = module['distro'];
+        if (distro is Map<String, dynamic> &&
+            distro['moduleType'] == 'shared' &&
+            distro['moduleName'] is String) {
+          names.add(distro['moduleName'] as String);
+        }
+      }
+    }
+  }
+  final dynamic packages = packInfo['packages'];
+  if (packages is List<dynamic>) {
+    for (final Object? package in packages) {
+      if (package is Map<String, dynamic> &&
+          package['moduleType'] == 'shared' &&
+          package['name'] is String) {
+        names.add(package['name'] as String);
+      }
+    }
+  }
+  return names;
+}
+
+Set<String> _parseModuleJsonDependencyNames(File moduleJsonFile) {
+  if (!moduleJsonFile.existsSync()) {
+    return <String>{};
+  }
+  final Object? moduleJson = _decodeJsonFile(moduleJsonFile);
+  final names = <String>{};
+  if (moduleJson is! Map<String, dynamic>) {
+    return names;
+  }
+  final dynamic module = moduleJson['module'];
+  if (module is! Map<String, dynamic>) {
+    return names;
+  }
+  final dynamic dependencies = module['dependencies'];
+  if (dependencies is! List<dynamic>) {
+    return names;
+  }
+  for (final Object? dependency in dependencies) {
+    if (dependency is Map<String, dynamic> && dependency['moduleName'] is String) {
+      names.add(dependency['moduleName'] as String);
+    }
+  }
+  return names;
+}
+
+bool _metadataCoversDependencies(
+  List<File> metadataFiles,
+  Set<String> requiredNames,
+  String flavor,
+) {
+  for (final name in requiredNames) {
+    final Set<String> expectedNames = _hspFileNames(name, flavor);
+    final bool covered = metadataFiles.any((File file) {
+      return expectedNames.contains(globals.fs.path.basename(file.path));
+    });
+    if (!covered) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Map<String, Set<String>> _readLockedPackageVersions(OhosModule entryModule, Directory root) {
+  final Map<String, Set<String>> versions = _readLockedPackageVersionsFromFile(
+    root.childFile('oh-package-lock.json5'),
+  );
+  final File entryLockFile = globals.fs
+      .directory(entryModule.srcPath)
+      .childFile('oh-package-lock.json5');
+  versions.addAll(_readLockedPackageVersionsFromFile(entryLockFile));
+  return versions;
+}
+
+Map<String, Set<String>> _readLockedPackageVersionsFromFile(File lockFile) {
+  final versions = <String, Set<String>>{};
+  if (!lockFile.existsSync()) {
+    return versions;
+  }
+  final Object? lockData = _decodeJson5File(lockFile);
+  if (lockData is! Map<String, dynamic>) {
+    return versions;
+  }
+  final dynamic packages = lockData['packages'];
+  if (packages is! Map<String, dynamic>) {
+    return versions;
+  }
+  for (final Object? package in packages.values) {
+    if (package is! Map<String, dynamic>) {
+      continue;
+    }
+    final dynamic name = package['name'];
+    final dynamic version = package['version'];
+    if (name is String && version is String) {
+      versions.putIfAbsent(name, () => <String>{}).add(version);
+    }
+  }
+  return versions;
+}
+
+Map<String, _HspPackageIdentity> _readRemoteHspIdentities(
+  Directory remoteHspDirectory,
+  Directory root,
+) {
+  final identities = <String, _HspPackageIdentity>{};
+  final File cacheFile = remoteHspDirectory.childFile('remoteHspCache.json');
+  if (!cacheFile.existsSync()) {
+    return identities;
+  }
+  final Object? cache = _decodeJsonFile(cacheFile);
+  if (cache is! Map<String, dynamic>) {
+    return identities;
+  }
+  final dynamic remoteHsps = cache['signedRemoteHsps'];
+  if (remoteHsps is! Map<String, dynamic>) {
+    return identities;
+  }
+  for (final MapEntry<String, dynamic> entry in remoteHsps.entries) {
+    final dynamic value = entry.value;
+    final dynamic signedHspPath = value is Map<String, dynamic> ? value['signedHspPath'] : null;
+    final dynamic version = value is Map<String, dynamic> ? value['version'] : null;
+    final int separator = entry.key.lastIndexOf('@');
+    if (separator <= 0 || signedHspPath is! String || version is! String) {
+      continue;
+    }
+    final String path = globals.fs.path.isAbsolute(signedHspPath)
+        ? signedHspPath
+        : globals.fs.path.join(root.path, signedHspPath);
+    identities[globals.fs.path.normalize(path)] = _HspPackageIdentity(
+      entry.key.substring(0, separator),
+      version,
+    );
+  }
+  return identities;
+}
+
+String? _candidateVersionIssue(
+  File file,
+  Map<String, Set<String>> lockedVersions,
+  Map<String, _HspPackageIdentity> remoteIdentities,
+) {
+  final String path = globals.fs.path.normalize(file.path);
+  final _HspPackageIdentity? identity =
+      remoteIdentities[path] ?? _readPackageIdentity(file.parent.childFile('oh-package.json5'));
+  if (identity == null) {
+    return 'package name/version could not be determined';
+  }
+  final Set<String>? expectedVersions = lockedVersions[identity.name];
+  if (expectedVersions == null || expectedVersions.isEmpty) {
+    return '${identity.name} is not resolved by the ohpm lockfile';
+  }
+  if (!expectedVersions.contains(identity.version)) {
+    return 'artifact version ${identity.version}, expected ${expectedVersions.join(' or ')}';
+  }
+  return null;
+}
+
+_HspPackageIdentity? _readPackageIdentity(File packageFile) {
+  if (!packageFile.existsSync()) {
+    return null;
+  }
+  final Object? package = _decodeJson5File(packageFile);
+  if (package is! Map<String, dynamic>) {
+    return null;
+  }
+  final dynamic name = package['name'];
+  final dynamic version = package['version'];
+  if (name is! String || version is! String) {
+    return null;
+  }
+  return _HspPackageIdentity(name, version);
+}
+
+Object? _decodeJson5File(File file) {
+  try {
+    return JSON5.parse(file.readAsStringSync());
+  } on Exception catch (error) {
+    throwToolExit('Failed to parse ${file.path}: $error');
+  }
+}
+
+class _HspPackageIdentity {
+  const _HspPackageIdentity(this.name, this.version);
+
+  final String name;
+  final String version;
+}
+
+Set<String> _hspFileNames(String moduleName, String flavor) {
+  return <String>{
+    '$moduleName.hsp',
+    '$moduleName-signed.hsp',
+    '$moduleName-unsigned.hsp',
+    '$moduleName-$flavor.hsp',
+    '$moduleName-$flavor-signed.hsp',
+    '$moduleName-$flavor-unsigned.hsp',
+  };
+}
+
+int _hspCandidateScore(File file, Directory remoteHspDirectory) {
+  final String path = globals.fs.path.normalize(file.path);
+  final bool signed = globals.fs.path.basename(path).endsWith('-signed.hsp');
+  final bool remote = globals.fs.path.isWithin(remoteHspDirectory.path, path);
+  return (signed ? 2 : 0) + (remote ? 1 : 0);
 }
 
 int getApiVersion(dynamic obj) {
