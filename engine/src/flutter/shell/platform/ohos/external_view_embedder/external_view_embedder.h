@@ -385,20 +385,9 @@ class OhosEmbedderRootSurface : public Surface {
   mutable std::shared_ptr<impeller::AiksContext> aiks_context_;
 };
 
-// OHOS multi-window ExternalViewEmbedder: owns one on-screen surface per
-// window (including the implicit view's main window) and presents each view
-// to its own window.
-//
-// The rasterizer records each view's layer tree onto the GetRootCanvas()
-// DisplayListBuilder; SubmitFlutterView replays it onto that view's
-// swapchain frame — one display-list indirection, not a new GPU pipeline.
-//
-// PrepareFlutterView receives frame size and DPR, but the view id only at
-// SubmitFlutterView, so per-view recording state lives between the two
-// calls.
-//
-// Threading: every override and the surface registry run on the raster task
-// runner only.
+// Owns one on-screen surface per OHOS window, including the implicit view.
+// The rasterizer acquires and submits frames on each view's surface.
+// The surface registry and frame operations run on the raster task runner.
 class OHOSWindowingViewEmbedder : public ExternalViewEmbedder {
  public:
   // Notified on the RASTER thread whenever a sized-to-content view's frame
@@ -412,6 +401,12 @@ class OHOSWindowingViewEmbedder : public ExternalViewEmbedder {
       DidUpdateViewSizeCallback on_did_update_view_size = nullptr);
 
   ~OHOSWindowingViewEmbedder() override;
+
+  bool UsesDirectViewSurfaces() const override { return true; }
+
+  Surface* GetViewSurface(int64_t view_id) const override;
+
+  void PrepareDirectViewFrame(int64_t view_id, DlISize frame_size) override;
 
   // Registers the on-screen render surface for a view; a null surface
   // unregisters. Raster task runner only.
@@ -435,39 +430,23 @@ class OHOSWindowingViewEmbedder : public ExternalViewEmbedder {
   DlCanvas* GetRootCanvas() override;
 
   // |ExternalViewEmbedder|
-  void CancelFrame() override;
+  void CancelFrame() override {}
 
   // |ExternalViewEmbedder|
-  void BeginFrame(GrDirectContext* context,
-                  const fml::RefPtr<fml::RasterThreadMerger>&
-                      raster_thread_merger) override;
+  void BeginFrame(GrDirectContext*,
+                  const fml::RefPtr<fml::RasterThreadMerger>&) override {}
 
   // |ExternalViewEmbedder|
   // OHOS windows are pure Flutter content; no embedded platform views.
   void PrerollCompositeEmbeddedView(
-      int64_t platform_view_id,
-      std::unique_ptr<EmbeddedViewParams> params) override {}
+      int64_t,
+      std::unique_ptr<EmbeddedViewParams>) override {}
 
   // |ExternalViewEmbedder|
-  DlCanvas* CompositeEmbeddedView(int64_t platform_view_id) override {
-    return nullptr;
-  }
+  DlCanvas* CompositeEmbeddedView(int64_t) override { return nullptr; }
 
   // |ExternalViewEmbedder|
-  void PrepareFlutterView(DlISize frame_size,
-                          double device_pixel_ratio) override;
-
-  // |ExternalViewEmbedder|
-  void SubmitFlutterView(
-      int64_t flutter_view_id,
-      GrDirectContext* context,
-      const std::shared_ptr<impeller::AiksContext>& aiks_context,
-      std::unique_ptr<SurfaceFrame> frame) override;
-
-  // |ExternalViewEmbedder|
-  void EndFrame(bool should_resubmit_frame,
-                const fml::RefPtr<fml::RasterThreadMerger>&
-                    raster_thread_merger) override;
+  void PrepareFlutterView(DlISize, double) override {}
 
   // |ExternalViewEmbedder|
   void Teardown() override;
@@ -484,10 +463,6 @@ class OHOSWindowingViewEmbedder : public ExternalViewEmbedder {
   std::unordered_set<int64_t> sized_to_content_views_;
   std::unordered_map<int64_t, std::pair<double, double>>
       last_reported_frame_size_;
-
-  // Per-view recording state; reset in BeginFrame/EndFrame/CancelFrame.
-  std::unique_ptr<DisplayListBuilder> pending_builder_;
-  DlISize pending_size_ = {0, 0};
 };
 
 }  // namespace flutter

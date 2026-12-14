@@ -686,7 +686,8 @@ class Rasterizer final : public SnapshotDelegate,
   // |SnapshotController::Delegate|
   bool IsAiksContextInitialized() const override {
 #if IMPELLER_SUPPORTS_RENDERING
-    return surface_ && surface_->GetAiksContext();
+    auto* surface = ResolveImplicitSurface();
+    return surface && surface->GetAiksContext();
 #else
     return false;
 #endif
@@ -695,8 +696,8 @@ class Rasterizer final : public SnapshotDelegate,
   // |SnapshotController::Delegate|
   std::shared_ptr<impeller::AiksContext> GetAiksContext() const override {
 #if IMPELLER_SUPPORTS_RENDERING
-    if (surface_) {
-      return surface_->GetAiksContext();
+    if (auto* surface = ResolveImplicitSurface()) {
+      return surface->GetAiksContext();
     }
     if (auto context = impeller_context_->GetContext()) {
       impeller::Flags flags;
@@ -764,8 +765,12 @@ class Rasterizer final : public SnapshotDelegate,
       std::optional<fml::TimePoint> presentation_time);
 
   // Skips drawing the layer tree if there is no damage in surface.
+  bool UsesDirectViewSurfaces() const;
+  Surface* ResolveImplicitSurface() const;
+
   bool ShouldSkipNoDamageLayerTree(flutter::LayerTree& layer_tree,
-                                   int64_t view_id);
+                                   int64_t view_id,
+                                   Surface& target_surface);
 
   ViewRecord& EnsureViewRecord(int64_t view_id);
 

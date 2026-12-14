@@ -7,10 +7,12 @@
 #include "flow/surface_frame.h"
 #include "flutter/shell/common/rasterizer.h"
 
+#include <initializer_list>
 #include <memory>
 #include <optional>
 
 #include "flutter/flow/frame_timings.h"
+#include "flutter/flow/layers/container_layer.h"
 #include "flutter/fml/synchronization/count_down_latch.h"
 #include "flutter/fml/time/time_point.h"
 #include "flutter/shell/common/thread_host.h"
@@ -84,10 +86,18 @@ class MockSurface : public Surface {
               (override));
   MOCK_METHOD(bool, ClearRenderContext, (), (override));
   MOCK_METHOD(bool, AllowsDrawingWhenGpuDisabled, (), (const, override));
+  MOCK_METHOD(SurfaceDamageData, GetSurfaceDamageData, (), (const, override));
+  MOCK_METHOD(std::shared_ptr<impeller::AiksContext>,
+              GetAiksContext,
+              (),
+              (const, override));
 };
 
 class MockExternalViewEmbedder : public ExternalViewEmbedder {
  public:
+  MOCK_METHOD(bool, UsesDirectViewSurfaces, (), (const, override));
+  MOCK_METHOD(void, PrepareDirectViewFrame, (int64_t, DlISize), (override));
+  MOCK_METHOD(Surface*, GetViewSurface, (int64_t), (const, override));
   MOCK_METHOD(DlCanvas*, GetRootCanvas, (), (override));
   MOCK_METHOD(void, CancelFrame, (), (override));
   MOCK_METHOD(
@@ -160,6 +170,235 @@ static std::unique_ptr<FrameTimingsRecorder> CreateFinishedBuildRecorder(
 static std::unique_ptr<FrameTimingsRecorder> CreateFinishedBuildRecorder() {
   return CreateFinishedBuildRecorder(fml::TimePoint::Now());
 }
+
+class DirectViewSurfaceTest : public ::testing::Test {
+ protected:
+  static constexpr int64_t kPrimaryViewId = kImplicitViewId;
+  static constexpr int64_t kSecondaryViewId = 7;
+  static constexpr int64_t kUnregisteredViewId = 9;
+  static constexpr size_t kPipelineDepth = 2;
+  static constexpr int kRenderedFrameCount = 2;
+  static constexpr int kPreparedFrameCount = 3;
+  static constexpr bool kDisplayListFallback = true;
+  static constexpr int32_t kFrameExtent = 100;
+  static constexpr int32_t kPrimaryDamageLeft = 1;
+  static constexpr int32_t kPrimaryDamageTop = 2;
+  static constexpr int32_t kPrimaryDamageRight = 3;
+  static constexpr int32_t kPrimaryDamageBottom = 4;
+  static constexpr int32_t kSecondaryDamageLeft = 5;
+  static constexpr int32_t kSecondaryDamageTop = 6;
+  static constexpr int32_t kSecondaryDamageRight = 7;
+  static constexpr int32_t kSecondaryDamageBottom = 8;
+  static constexpr DlISize kFrameSize = DlISize(kFrameExtent, kFrameExtent);
+  static constexpr DlIRect kPrimaryDamage =
+      DlIRect::MakeLTRB(kPrimaryDamageLeft,
+                        kPrimaryDamageTop,
+                        kPrimaryDamageRight,
+                        kPrimaryDamageBottom);
+  static constexpr DlIRect kSecondaryDamage =
+      DlIRect::MakeLTRB(kSecondaryDamageLeft,
+                        kSecondaryDamageTop,
+                        kSecondaryDamageRight,
+                        kSecondaryDamageBottom);
+  static constexpr DlIRect kFullFrameDamage = DlIRect::MakeSize(kFrameSize);
+
+  DirectViewSurfaceTest()
+      : thread_host_("direct_view_surface", ThreadHost::Type::kRaster),
+        task_runners_("direct_view_surface",
+                      Runner(),
+                      Runner(),
+                      Runner(),
+                      Runner()) {
+    ON_CALL(delegate_, GetSettings()).WillByDefault(ReturnRef(settings_));
+    ON_CALL(delegate_, GetTaskRunners())
+        .WillByDefault(ReturnRef(task_runners_));
+    rasterizer_ = std::make_unique<Rasterizer>(delegate_);
+    rasterizer_->SetExternalViewEmbedder(embedder_);
+    auto root = std::make_unique<NiceMock<MockSurface>>();
+    root_ = root.get();
+    ON_CALL(*root_, AllowsDrawingWhenGpuDisabled()).WillByDefault(Return(true));
+    ON_CALL(*root_, MakeRenderContextCurrent()).WillByDefault([] {
+      return std::make_unique<GLContextDefaultResult>(true);
+    });
+    rasterizer_->Setup(std::move(root));
+  }
+
+  fml::RefPtr<fml::TaskRunner> Runner() {
+    return thread_host_.raster_thread->GetTaskRunner();
+  }
+
+  void Draw(std::initializer_list<int64_t> views) {
+    fml::AutoResetWaitableEvent latch;
+    Runner()->PostTask([this, views, &latch] {
+      auto pipeline = std::make_shared<FramePipeline>(kPipelineDepth);
+      std::vector<std::unique_ptr<LayerTreeTask>> tasks;
+      for (auto view_id : views) {
+        auto tree = std::make_unique<LayerTree>(
+            std::make_shared<ContainerLayer>(), kFrameSize);
+        tasks.push_back(std::make_unique<LayerTreeTask>(
+            view_id, std::move(tree), kDevicePixelRatio));
+      }
+      EXPECT_TRUE(pipeline->Produce()
+                      .Complete(std::make_unique<FrameItem>(
+                          std::move(tasks), CreateFinishedBuildRecorder()))
+                      .success);
+      rasterizer_->Draw(pipeline);
+      latch.Signal();
+    });
+    latch.Wait();
+  }
+
+  void ExpectDirectViewRouting(MockSurface& primary, MockSurface& secondary) {
+    ON_CALL(*embedder_, UsesDirectViewSurfaces()).WillByDefault(Return(true));
+    ON_CALL(*embedder_, GetViewSurface(kPrimaryViewId))
+        .WillByDefault(Return(&primary));
+    ON_CALL(*embedder_, GetViewSurface(kSecondaryViewId))
+        .WillByDefault(Return(&secondary));
+    EXPECT_CALL(*root_, AcquireFrame(_)).Times(0);
+    EXPECT_CALL(*embedder_, BeginFrame(_, _)).Times(0);
+    EXPECT_CALL(*embedder_, PrepareFlutterView(_, _)).Times(0);
+    EXPECT_CALL(*embedder_, GetRootCanvas()).Times(0);
+    EXPECT_CALL(*embedder_, SubmitFlutterView(_, _, _, _)).Times(0);
+    EXPECT_CALL(*embedder_, EndFrame(_, _)).Times(0);
+    EXPECT_CALL(*embedder_, PrepareDirectViewFrame(kUnregisteredViewId, _))
+        .Times(0);
+    for (int64_t view_id : {kPrimaryViewId, kSecondaryViewId}) {
+      EXPECT_CALL(*embedder_, PrepareDirectViewFrame(view_id, kFrameSize))
+          .Times(kPreparedFrameCount);
+    }
+  }
+
+  static bool CheckSubmittedDamage(const SurfaceFrame& frame,
+                                   const DlIRect& existing_damage,
+                                   int& submissions) {
+    const bool previous_tree = submissions++ > 0;
+    const auto frame_damage = previous_tree ? DlIRect() : kFullFrameDamage;
+    EXPECT_EQ(frame.submit_info().frame_damage, frame_damage);
+    EXPECT_EQ(frame.submit_info().buffer_damage,
+              previous_tree ? existing_damage : frame_damage);
+    return true;
+  }
+
+  void ExpectPartialRepaint(MockSurface& surface,
+                            const DlIRect& existing_damage,
+                            const bool& clean_buffers,
+                            int& submissions) {
+    ON_CALL(surface, GetSurfaceDamageData()).WillByDefault([&clean_buffers] {
+      Surface::SurfaceDamageData damage;
+      damage.supports_partial_repaint = true;
+      damage.all_damage_rects_empty = clean_buffers;
+      return damage;
+    });
+    EXPECT_CALL(surface, AcquireFrame(kFrameSize))
+        .Times(kRenderedFrameCount)
+        .WillRepeatedly([existing_damage, &submissions](const DlISize& size) {
+          SurfaceFrame::FramebufferInfo info;
+          info.supports_readback = true;
+          info.supports_partial_repaint = true;
+          info.existing_damage = existing_damage;
+          return std::make_unique<SurfaceFrame>(
+              nullptr, info,
+              [](const SurfaceFrame&, DlCanvas*) { return true; },
+              [existing_damage, &submissions](const SurfaceFrame& frame) {
+                return CheckSubmittedDamage(frame, existing_damage,
+                                            submissions);
+              },
+              size, nullptr, kDisplayListFallback);
+        });
+  }
+
+  ThreadHost thread_host_;
+  TaskRunners task_runners_;
+  Settings settings_;
+  NiceMock<MockDelegate> delegate_;
+  std::shared_ptr<NiceMock<MockExternalViewEmbedder>> embedder_ =
+      std::make_shared<NiceMock<MockExternalViewEmbedder>>();
+  std::unique_ptr<Rasterizer> rasterizer_;
+  MockSurface* root_;
+};
+
+TEST_F(DirectViewSurfaceTest, RoutesDamageAndSkipsCleanAndUnregisteredViews) {
+  NiceMock<MockSurface> primary;
+  NiceMock<MockSurface> secondary;
+  ExpectDirectViewRouting(primary, secondary);
+  bool clean_buffers = false;
+  int primary_submissions = 0;
+  int secondary_submissions = 0;
+  ExpectPartialRepaint(primary, kPrimaryDamage, clean_buffers,
+                       primary_submissions);
+  ExpectPartialRepaint(secondary, kSecondaryDamage, clean_buffers,
+                       secondary_submissions);
+  Draw({kPrimaryViewId, kSecondaryViewId, kUnregisteredViewId});
+  EXPECT_EQ(rasterizer_->GetLastDrawStatus(kUnregisteredViewId),
+            DrawSurfaceStatus::kSuccess);
+  Draw({kPrimaryViewId, kSecondaryViewId});
+  EXPECT_EQ(primary_submissions, kRenderedFrameCount);
+  EXPECT_EQ(secondary_submissions, kRenderedFrameCount);
+  clean_buffers = true;
+  Draw({kPrimaryViewId, kSecondaryViewId});
+  EXPECT_EQ(rasterizer_->GetLastDrawStatus(kPrimaryViewId),
+            DrawSurfaceStatus::kDamageEmptySkip);
+  EXPECT_EQ(rasterizer_->GetLastDrawStatus(kSecondaryViewId),
+            DrawSurfaceStatus::kDamageEmptySkip);
+}
+
+TEST_F(DirectViewSurfaceTest, ReportsContentSizeBeforeFailedAcquisition) {
+  NiceMock<MockSurface> surface;
+  ON_CALL(*embedder_, UsesDirectViewSurfaces()).WillByDefault(Return(true));
+  ON_CALL(*embedder_, GetViewSurface(kSecondaryViewId))
+      .WillByDefault(Return(&surface));
+  ::testing::InSequence sequence;
+  EXPECT_CALL(*embedder_, PrepareDirectViewFrame(kSecondaryViewId, kFrameSize));
+  EXPECT_CALL(surface, AcquireFrame(kFrameSize))
+      .WillOnce(Return(ByMove(std::unique_ptr<SurfaceFrame>())));
+  Draw({kSecondaryViewId});
+  EXPECT_EQ(rasterizer_->GetLastDrawStatus(kSecondaryViewId),
+            DrawSurfaceStatus::kFailed);
+}
+
+TEST_F(DirectViewSurfaceTest, LegacyEmbedderKeepsFullRepaintAndFrameLifecycle) {
+  SurfaceFrame::FramebufferInfo info;
+  info.supports_readback = true;
+  info.supports_partial_repaint = true;
+  info.existing_damage = kPrimaryDamage;
+  ON_CALL(*root_, AcquireFrame(_)).WillByDefault([info](const DlISize& size) {
+    return std::make_unique<SurfaceFrame>(
+        nullptr, info, [](const SurfaceFrame&, DlCanvas*) { return true; },
+        [](const SurfaceFrame&) { return true; }, size, nullptr,
+        kDisplayListFallback);
+  });
+  ::testing::InSequence sequence;
+  for (int frame_index = 0; frame_index < kRenderedFrameCount; ++frame_index) {
+    EXPECT_CALL(*embedder_, BeginFrame(_, _));
+    EXPECT_CALL(*embedder_, PrepareFlutterView(_, _));
+    EXPECT_CALL(*embedder_, GetRootCanvas());
+    EXPECT_CALL(*embedder_, SubmitFlutterView(kPrimaryViewId, _, _, _))
+        .WillOnce([](int64_t, GrDirectContext*, const auto&,
+                     std::unique_ptr<SurfaceFrame> frame) {
+          const auto full_frame = kFullFrameDamage;
+          EXPECT_EQ(frame->submit_info().frame_damage, full_frame);
+          EXPECT_EQ(frame->submit_info().buffer_damage, full_frame);
+          EXPECT_TRUE(frame->Submit());
+        });
+    EXPECT_CALL(*embedder_, EndFrame(false, _));
+  }
+  Draw({kPrimaryViewId});
+  Draw({kPrimaryViewId});
+}
+
+#if IMPELLER_SUPPORTS_RENDERING
+TEST_F(DirectViewSurfaceTest, ResolvesImplicitAiksContext) {
+  NiceMock<MockSurface> primary;
+  auto context = std::make_shared<impeller::AiksContext>(nullptr, nullptr);
+  ON_CALL(*embedder_, UsesDirectViewSurfaces()).WillByDefault(Return(true));
+  ON_CALL(*embedder_, GetViewSurface(kPrimaryViewId))
+      .WillByDefault(Return(&primary));
+  EXPECT_CALL(primary, GetAiksContext()).WillOnce(Return(context));
+  EXPECT_CALL(*root_, GetAiksContext()).Times(0);
+  const SnapshotController::Delegate& snapshot = *rasterizer_;
+  EXPECT_EQ(snapshot.GetAiksContext(), context);
+}
+#endif
 
 TEST(RasterizerTest, drawEmptyPipeline) {
   std::string test_name =
