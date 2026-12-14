@@ -70,7 +70,8 @@ void SurfaceContextVK::Shutdown() {
 bool SurfaceContextVK::SetWindowSurface(vk::UniqueSurfaceKHR surface,
                                         const ISize& size) {
   parent_->SetIsPreload(is_preload_);
-  auto swapchain = SwapchainVK::Create(parent_, std::move(surface), size);
+  auto swapchain = SwapchainVK::Create(parent_, std::move(surface), size,
+                                       /*enable_msaa=*/true, is_hcpp_);
 #ifdef FML_OS_OHOS
   if (swapchain && swapchain->IsValid()) {
     // Determine target color space from swapchain surface format
@@ -148,6 +149,13 @@ void SurfaceContextVK::SetRenderArea(std::optional<IRect> area) {
   if (swapchain_) {
     swapchain_->SetRenderArea(area);
   }
+}
+
+std::optional<vk::Result> SurfaceContextVK::ConsumeLastPresentResult() {
+  if (!swapchain_) {
+    return std::nullopt;
+  }
+  return swapchain_->ConsumeLastPresentResult();
 }
 
 void SurfaceContextVK::UpdateSurfaceSize(const ISize& size) const {

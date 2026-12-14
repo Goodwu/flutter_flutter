@@ -311,6 +311,11 @@ export interface OverlayRect {
 // FlutterPage 按 viewId 取自己的部分，避免固定 key 的跨引擎覆盖。
 const OVERLAY_RECT_MAP_KEY: string = 'hcpp_overlay_rects_map';
 
+// Whether the overlay XComponent is on the tree (Map<viewKey, boolean>). The engine asks for it to leave
+// once the overlay has been released for staying idle, and to come back once the old one is gone;
+// FlutterPage reads its own entry by view id and renders conditionally on it.
+const OVERLAY_ON_TREE_MAP_KEY: string = 'hcpp_overlay_on_tree_map';
+
 // 单个 PointerData 字段，对照 native HandleTouchEvent 的 PointerData 构造
 interface TouchDataItem {
   change: number;
@@ -1598,12 +1603,33 @@ export default class PlatformViewsControllerHybrid implements HybridCompositionH
   }
 
   showOverlaySurfaceHybrid(): void {
-    // overlay XComponent 永久透明（Color.Transparent）且 HitTestMode.None，
-    // 故可见 ≡ 隐藏（视觉与输入皆然）。切换 .visibility() 会触发
-    // OnSurfaceDestroyed/Created 抖动及伴随的 raster 与 destroy 竞争窗口
+    this.setOverlayOnTree(true);
   }
 
   hideOverlaySurfaceHybrid(): void {
+    this.setOverlayOnTree(false);
+  }
+
+  private setOverlayOnTree(onTree: boolean): void {
+    const viewKey = this.flutterView?.getId();
+    if (viewKey == undefined) {
+      return;
+    }
+    const currentMap = AppStorage.get<Map<string, boolean>>(OVERLAY_ON_TREE_MAP_KEY);
+    if (!onTree && currentMap != undefined && currentMap.get(viewKey) == false) {
+      return;
+    }
+    const newMap: Map<string, boolean> = new Map();
+    if (currentMap != undefined) {
+      for (const key of Array.from(currentMap.keys())) {
+        const value = currentMap.get(key);
+        if (value != undefined) {
+          newMap.set(key, value);
+        }
+      }
+    }
+    newMap.set(viewKey, onTree);
+    AppStorage.setOrCreate<Map<string, boolean>>(OVERLAY_ON_TREE_MAP_KEY, newMap);
   }
 
   onBeginFrameHybrid(): void {

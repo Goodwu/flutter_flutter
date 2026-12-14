@@ -9,6 +9,7 @@
 
 #include <native_image/native_image.h>
 #include <memory>
+#include <optional>
 #include "flutter/flow/surface.h"
 #include "flutter/shell/platform/ohos/context/ohos_context.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
@@ -18,6 +19,17 @@ class Context;
 }  // namespace impeller
 
 namespace flutter {
+
+/// The producer-side outcome of the most recent presentation of a surface.
+enum class SurfacePresentResult {
+  /// The frame was handed to the presentation engine.
+  kPresented,
+  /// The frame was handed to the presentation engine, which reports the
+  /// swapchain as no longer optimal.
+  kSuboptimal,
+  /// The frame was not presented.
+  kFailed,
+};
 
 class OHOSSurface {
  public:
@@ -43,6 +55,19 @@ class OHOSSurface {
       GrDirectContext* gr_context = nullptr) = 0;
 
   virtual std::shared_ptr<impeller::Context> GetImpellerContext();
+
+  // Returns the result of the most recent presentation and clears it. Returns
+  // nullopt when no presentation was recorded since the previous call or when
+  // the backend cannot report it. Raster thread only.
+  virtual std::optional<SurfacePresentResult> ConsumeLastPresentResult() {
+    return std::nullopt;
+  }
+
+  // Asks the backend to size this surface's swapchain the way HCPP needs (see
+  // OHOSExternalViewEmbedder). Call before SetDisplayWindow(): the count is
+  // applied when the swapchain is created. Returns whether the backend can;
+  // the others keep their default.
+  virtual bool EnableHcppImageCount() { return false; }
 
   // Return true means it will consume and release the buffer.
   virtual bool PaintOffscreenData(OHNativeWindowBuffer* buffer, int fence_fd) {

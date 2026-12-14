@@ -155,6 +155,22 @@ TEST_F(OhosSurfaceVulkanImpellerTest, OnscreenValidityTracksSwapchain) {
   EXPECT_TRUE(surface_->IsValid());
 }
 
+TEST_F(OhosSurfaceVulkanImpellerTest, PresentResultIsEmptyWithoutSwapchain) {
+  EXPECT_FALSE(surface_->ConsumeLastPresentResult().has_value());
+}
+
+TEST_F(OhosSurfaceVulkanImpellerTest,
+       PresentResultIsEmptyBeforeAnyPresentation) {
+  auto surface_context = surface_->SurfaceContext();
+  ASSERT_NE(surface_context, nullptr);
+  impeller::testing::SetSwapchainImageSize(impeller::ISize{100, 100});
+  ASSERT_TRUE(surface_context->SetWindowSurface(
+      impeller::vk::UniqueSurfaceKHR{}, impeller::ISize{100, 100}));
+
+  // No presentation has been recorded yet, so nothing is reported.
+  EXPECT_FALSE(surface_->ConsumeLastPresentResult().has_value());
+}
+
 TEST_F(OhosSurfaceVulkanImpellerTest, OnScreenSurfaceResizeUpdatesSize) {
   auto surface_context = surface_->SurfaceContext();
   ASSERT_NE(surface_context, nullptr);

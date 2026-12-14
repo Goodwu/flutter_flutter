@@ -136,16 +136,18 @@ std::shared_ptr<KHRSwapchainImplVK> KHRSwapchainImplVK::Create(
     vk::UniqueSurfaceKHR surface,
     const ISize& size,
     bool enable_msaa,
-    vk::SwapchainKHR old_swapchain) {
+    vk::SwapchainKHR old_swapchain,
+    bool is_hcpp) {
   return std::shared_ptr<KHRSwapchainImplVK>(new KHRSwapchainImplVK(
-      context, std::move(surface), size, enable_msaa, old_swapchain));
+      context, std::move(surface), size, enable_msaa, old_swapchain, is_hcpp));
 }
 
 KHRSwapchainImplVK::KHRSwapchainImplVK(const std::shared_ptr<Context>& context,
                                        vk::UniqueSurfaceKHR surface,
                                        const ISize& size,
                                        bool enable_msaa,
-                                       vk::SwapchainKHR old_swapchain) {
+                                       vk::SwapchainKHR old_swapchain,
+                                       bool is_hcpp) {
   if (!context) {
     VALIDATION_LOG << "Cannot create a swapchain without a context.";
     return;
@@ -215,10 +217,34 @@ KHRSwapchainImplVK::KHRSwapchainImplVK(const std::shared_ptr<Context>& context,
   };
 
 #ifdef __OHOS__
+  // Image count asked for, by scenario:
+  //  - preload................................... 2
+  //  - HCPP, the main surface and the overlay.... the surface's minimum plus
+  //                                             one, as on Android
+  //  - anything else............................. 6, the standard count
+  // The last two are clamped to what the surface supports; with a surface
+  // minimum above three the standard count is that minimum plus three
+  // instead of six.
+  //
+  // HCPP has two full-screen swapchains, the main surface and the overlay,
+  // so both ask for fewer images than the default count where the surface's
+  // maximum allows. The surfaces measured report a minimum of three and a
+  // maximum well above that, so both ask for four images. RenderService keeps
+  // the current and the previous frame of a surface, which leaves two for the
+  // app, enough for animated content on the devices measured, while three
+  // risks blocking in vkAcquireNextImageKHR.
   if (vk_context.IsPreload()) {
     // Setting it to 1u may cause acquireNextImageKHR execution failure.
     swapchain_info.minImageCount = 2u;
     vk_context.SetIsPreload(false);
+  } else if (is_hcpp) {
+    swapchain_info.minImageCount =
+        std::clamp(surface_caps.minImageCount + 1u,  // preferred image count
+                   surface_caps.minImageCount,       // min count cannot be zero
+                   surface_caps.maxImageCount == 0u
+                       ? surface_caps.minImageCount + 1u
+                       : surface_caps.maxImageCount  // max zero means no limit
+        );
   } else {
     // OHOS's RenderService will hold one buffer, and the hardware composer
     // will always hold two buffers.
@@ -629,6 +655,9 @@ bool KHRSwapchainImplVK::Present(
   }
 
   auto result = context.GetGraphicsQueue()->Present(present_info);
+  // Present() reports success for several present errors, so keep the raw
+  // result for callers that need to tell a presented frame from a dropped one.
+  last_present_result_ = result;
 
   switch (result) {
     case vk::Result::eSuccess:

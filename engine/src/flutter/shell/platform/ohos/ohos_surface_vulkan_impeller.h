@@ -9,6 +9,7 @@
 #define FLUTTER_SHELL_PLATFORM_OHOS_OHOS_SURFACE_VULKAN_IMPELLER_H_
 
 #include <mutex>
+#include <optional>
 #include "flutter/fml/concurrent_message_loop.h"
 #include "flutter/fml/macros.h"
 #include "flutter/impeller/renderer/backend/vulkan/surface_context_vk.h"
@@ -60,6 +61,12 @@ class OHOSSurfaceVulkanImpeller : public GPUSurfaceVulkanDelegate,
 
   // |OHOSSurface|
   bool SetNativeWindow(fml::RefPtr<OHOSNativeWindow> window) override;
+
+  // |OHOSSurface|
+  std::optional<SurfacePresentResult> ConsumeLastPresentResult() override;
+
+  // |OHOSSurface|
+  bool EnableHcppImageCount() override;
 
   bool PrepareOffscreenWindow(int32_t width, int32_t height) override;
 

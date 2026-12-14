@@ -19,9 +19,10 @@ std::shared_ptr<SwapchainVK> SwapchainVK::Create(
     const std::shared_ptr<Context>& context,
     vk::UniqueSurfaceKHR surface,
     const ISize& size,
-    bool enable_msaa) {
-  auto swapchain = std::shared_ptr<KHRSwapchainVK>(
-      new KHRSwapchainVK(context, std::move(surface), size, enable_msaa));
+    bool enable_msaa,
+    bool is_hcpp) {
+  auto swapchain = std::shared_ptr<KHRSwapchainVK>(new KHRSwapchainVK(
+      context, std::move(surface), size, enable_msaa, is_hcpp));
   if (!swapchain->IsValid()) {
     VALIDATION_LOG << "Could not create valid swapchain.";
     return nullptr;

@@ -14,6 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #include "flutter/display_list/dl_builder.h"
@@ -30,6 +33,7 @@
 #include "flutter/impeller/display_list/aiks_context.h"
 #include "flutter/impeller/renderer/backend/vulkan/test/mock_vulkan.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
+#include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
 #include "third_party/skia/include/core/SkSurface.h"
 
 namespace flutter {
@@ -454,8 +458,8 @@ class OHOSExternalViewEmbedderTest : public ::testing::Test {
     task_runners_ = std::make_unique<TaskRunners>("hcpp_embedder_test", runner,
                                                   runner, runner, runner);
     napi_facade_ = std::make_shared<PlatformViewOHOSNapi>(nullptr);
-    embedder_ = std::make_unique<OHOSExternalViewEmbedder>(
-        nullptr, napi_facade_, nullptr, *task_runners_);
+    embedder_ = std::make_shared<OHOSExternalViewEmbedder>(
+        nullptr, napi_facade_, nullptr, *task_runners_, nullptr);
   }
 
   void TearDown() override {
@@ -467,7 +471,7 @@ class OHOSExternalViewEmbedderTest : public ::testing::Test {
   std::unique_ptr<fml::Thread> thread_;
   std::unique_ptr<TaskRunners> task_runners_;
   std::shared_ptr<PlatformViewOHOSNapi> napi_facade_;
-  std::unique_ptr<OHOSExternalViewEmbedder> embedder_;
+  std::shared_ptr<OHOSExternalViewEmbedder> embedder_;
 };
 
 TEST_F(OHOSExternalViewEmbedderTest, GetRootCanvasReturnsNull) {
@@ -594,13 +598,6 @@ TEST_F(OHOSExternalViewEmbedderTest, SetOverlayWindowStoresAndDeduplicates) {
   embedder_->SetOverlayWindow(window);
 }
 
-TEST_F(OHOSExternalViewEmbedderTest, ShowAndHideOverlayLayerHelpers) {
-  embedder_->ShowOverlayLayerIfNeeded();
-  embedder_->ShowOverlayLayerIfNeeded();
-  embedder_->HideOverlayLayerIfNeeded();
-  embedder_->HideOverlayLayerIfNeeded();
-}
-
 //------------------------------------------------------------------------------
 // SubmitFlutterView / EnsureOverlaySurface（经 fake surface factory 驱动）
 //------------------------------------------------------------------------------
@@ -611,15 +608,62 @@ struct OverlayGpuKnobs {
   std::atomic<bool> acquire_null{false};
 };
 
+// Ordered log of what SubmitFlutterView does (overlay surface creation,
+// overlay acquire, overlay submit, main frame submit), to check that the GL
+// (kOpenGLES) backend submits the main frame before any overlay work and that
+// the other backends keep the original order, overlay first. The events are
+// recorded from the test thread here; the mutex only keeps that safe in
+// general.
+struct SubmitOrderLog {
+  void Record(const std::string& event) {
+    std::lock_guard<std::mutex> lock(mutex);
+    events.push_back(event);
+  }
+
+  std::vector<std::string> Events() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return events;
+  }
+
+  size_t Count(const std::string& event) const {
+    size_t count = 0;
+    for (const auto& recorded : Events()) {
+      if (recorded == event) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  // Index of the first occurrence; nullopt when the event never happened.
+  std::optional<size_t> FirstIndexOf(const std::string& event) const {
+    const auto all = Events();
+    const auto it = std::find(all.begin(), all.end(), event);
+    if (it == all.end()) {
+      return std::nullopt;
+    }
+    return static_cast<size_t>(it - all.begin());
+  }
+
+ private:
+  mutable std::mutex mutex;
+  std::vector<std::string> events;
+};
+
 class FakeOverlayGpuSurface : public Surface {
  public:
-  explicit FakeOverlayGpuSurface(std::shared_ptr<OverlayGpuKnobs> knobs)
-      : knobs_(std::move(knobs)) {}
+  explicit FakeOverlayGpuSurface(
+      std::shared_ptr<OverlayGpuKnobs> knobs,
+      std::shared_ptr<SubmitOrderLog> order_log = nullptr)
+      : knobs_(std::move(knobs)), order_log_(std::move(order_log)) {}
 
   bool IsValid() override { return true; }
   std::unique_ptr<SurfaceFrame> AcquireFrame(const DlISize& size) override {
     if (knobs_ && knobs_->acquire_null.load()) {
       return nullptr;
+    }
+    if (order_log_) {
+      order_log_->Record("overlay_acquire");
     }
     const int w = std::max(size.width, 1);
     const int h = std::max(size.height, 1);
@@ -628,21 +672,31 @@ class FakeOverlayGpuSurface : public Surface {
     return std::make_unique<SurfaceFrame>(
         std::move(sk_surface), SurfaceFrame::FramebufferInfo{},
         [](SurfaceFrame&, DlCanvas*) { return true; },
-        [](SurfaceFrame&) { return true; }, size);
+        [order_log = order_log_](SurfaceFrame&) {
+          if (order_log) {
+            order_log->Record("overlay_submit");
+          }
+          return true;
+        },
+        size);
   }
   DlMatrix GetRootTransformation() const override { return {}; }
   GrDirectContext* GetContext() override { return nullptr; }
 
  private:
   std::shared_ptr<OverlayGpuKnobs> knobs_;
+  std::shared_ptr<SubmitOrderLog> order_log_;
 };
 
 class FakeOHOSSurface : public OHOSSurface {
  public:
-  FakeOHOSSurface(bool create_gpu, std::shared_ptr<OverlayGpuKnobs> knobs)
+  FakeOHOSSurface(bool create_gpu,
+                  std::shared_ptr<OverlayGpuKnobs> knobs,
+                  std::shared_ptr<SubmitOrderLog> order_log = nullptr)
       : OHOSSurface(std::make_shared<OHOSContext>(OHOSRenderingAPI::kSoftware)),
         create_gpu_(create_gpu),
-        knobs_(std::move(knobs)) {}
+        knobs_(std::move(knobs)),
+        order_log_(std::move(order_log)) {}
 
   bool IsValid() const override { return true; }
   bool HasValidOnscreenContext() const override { return true; }
@@ -653,39 +707,81 @@ class FakeOHOSSurface : public OHOSSurface {
   bool SetNativeWindow(fml::RefPtr<OHOSNativeWindow> window) override {
     return window && window->IsValid();
   }
+  // What the next presentation reports. Left unset, as on a backend that
+  // cannot report it (GL, and this fake by default).
+  std::optional<SurfacePresentResult> reported_present_result;
+  // Reported by every presentation while set, for a backend that takes no
+  // frame at all: a new surface shows its first picture in two passes, and
+  // one result above is consumed by each of them.
+  std::optional<SurfacePresentResult> present_result_of_every_frame;
+  std::optional<SurfacePresentResult> ConsumeLastPresentResult() override {
+    if (reported_present_result.has_value()) {
+      const std::optional<SurfacePresentResult> result =
+          reported_present_result;
+      reported_present_result.reset();
+      return result;
+    }
+    return present_result_of_every_frame;
+  }
   std::unique_ptr<Surface> CreateGPUSurface(
       GrDirectContext* gr_context) override {
     if (!create_gpu_) {
       return nullptr;
     }
-    return std::make_unique<FakeOverlayGpuSurface>(knobs_);
+    return std::make_unique<FakeOverlayGpuSurface>(knobs_, order_log_);
   }
 
  private:
   bool create_gpu_ = false;
   std::shared_ptr<OverlayGpuKnobs> knobs_;
+  std::shared_ptr<SubmitOrderLog> order_log_;
 };
 
 class FakeSurfaceFactory : public OhosSurfaceFactory {
  public:
   enum class Mode { kReturnNull, kReturnFake, kReturnGpu };
-  explicit FakeSurfaceFactory(Mode mode,
-                              std::shared_ptr<OverlayGpuKnobs> knobs = nullptr)
-      : mode_(mode), knobs_(std::move(knobs)) {}
+  explicit FakeSurfaceFactory(
+      Mode mode,
+      std::shared_ptr<OverlayGpuKnobs> knobs = nullptr,
+      std::shared_ptr<SubmitOrderLog> order_log = nullptr,
+      std::optional<SurfacePresentResult> present_result_of_every_frame =
+          std::nullopt)
+      : mode_(mode),
+        knobs_(std::move(knobs)),
+        order_log_(std::move(order_log)),
+        present_result_of_every_frame_(present_result_of_every_frame) {}
 
   std::unique_ptr<OHOSSurface> CreateSurface() override {
+    if (order_log_) {
+      order_log_->Record("overlay_factory_create");
+    }
     if (mode_ == Mode::kReturnNull) {
       return nullptr;
     }
-    return std::make_unique<FakeOHOSSurface>(mode_ == Mode::kReturnGpu, knobs_);
+    auto surface = std::make_unique<FakeOHOSSurface>(mode_ == Mode::kReturnGpu,
+                                                     knobs_, order_log_);
+    surface->present_result_of_every_frame = present_result_of_every_frame_;
+    last_surface_ = surface.get();
+    return surface;
   }
+
+  // The fake handed out by the last CreateSurface(); tests tell it what to
+  // report through it.
+  FakeOHOSSurface* last_surface_ = nullptr;
 
  private:
   Mode mode_;
   std::shared_ptr<OverlayGpuKnobs> knobs_;
+  std::shared_ptr<SubmitOrderLog> order_log_;
+  std::optional<SurfacePresentResult> present_result_of_every_frame_;
 };
 
 }  // namespace
+
+// How long a test waits for a task of the fixture's thread, and for the
+// overlay to be looked at twice per period of the release check.
+constexpr fml::TimeDelta kThreadWait = fml::TimeDelta::FromSeconds(5);
+constexpr int kOverlayLooks = 10;
 
 class OHOSExternalViewEmbedderFrameTest : public ::testing::Test {
  protected:
@@ -706,8 +802,24 @@ class OHOSExternalViewEmbedderFrameTest : public ::testing::Test {
   }
 
   void MakeEmbedder(std::unique_ptr<OhosSurfaceFactory> factory) {
-    embedder_ = std::make_unique<OHOSExternalViewEmbedder>(
-        nullptr, napi_facade_, std::move(factory), *task_runners_);
+    MakeEmbedder(std::move(factory), nullptr);
+  }
+
+  // Builds the embedder on a real OHOSContext, which selects the RenderingApi()
+  // branch of SubmitFlutterView (GL submits the main frame early, the others
+  // keep the order). OHOSContext is a plain value here, with no EGL or NDK
+  // calls, so it is safe next to the fake surface factory.
+  // Built by the constructor. The tests below call the release check
+  // themselves; the one that the first overlay surface starts is not due
+  // before they have ended. |request_frame| is what the embedder is given to
+  // ask for a frame.
+  void MakeEmbedder(
+      std::unique_ptr<OhosSurfaceFactory> factory,
+      std::shared_ptr<OHOSContext> ohos_context,
+      OHOSExternalViewEmbedder::FrameRequester request_frame = nullptr) {
+    embedder_ = std::make_shared<OHOSExternalViewEmbedder>(
+        std::move(ohos_context), napi_facade_, std::move(factory),
+        *task_runners_, request_frame);
   }
 
   // CPU raster surface + 可观测 submit 的 SurfaceFrame。
@@ -719,6 +831,27 @@ class OHOSExternalViewEmbedderFrameTest : public ::testing::Test {
         std::move(sk_surface), SurfaceFrame::FramebufferInfo{},
         [](SurfaceFrame& frame, DlCanvas* canvas) { return true; },
         [submitted](SurfaceFrame& frame) {
+          *submitted = true;
+          return true;
+        },
+        DlISize(200, 200));
+  }
+
+  // Like MakeFrame, but the submit callback records the main_submit event
+  // first.
+  std::unique_ptr<SurfaceFrame> MakeOrderedFrame(
+      std::shared_ptr<SubmitOrderLog> order_log,
+      bool* submitted) {
+    sk_sp<SkSurface> sk_surface =
+        SkSurfaces::Raster(SkImageInfo::MakeN32Premul(200, 200), 0, nullptr);
+    *submitted = false;
+    return std::make_unique<SurfaceFrame>(
+        std::move(sk_surface), SurfaceFrame::FramebufferInfo{},
+        [](SurfaceFrame& frame, DlCanvas* canvas) { return true; },
+        [order_log = std::move(order_log), submitted](SurfaceFrame& frame) {
+          if (order_log) {
+            order_log->Record("main_submit");
+          }
           *submitted = true;
           return true;
         },
@@ -746,15 +879,74 @@ class OHOSExternalViewEmbedderFrameTest : public ::testing::Test {
     }
   }
 
+  // A frame with overlay content: two views, the upper one painted.
+  void SubmitOverlayContentFrame() {
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    PrerollView(1, 0, 0);
+    PrerollView(2, 10, 10);
+    bool submitted = false;
+    embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+    EXPECT_TRUE(submitted);
+  }
+
+  // A frame with the two views and nothing above them: the overlay's clear.
+  void SubmitOverlayLessFrame() {
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
+    PrerollView(2, 10, 10, MutatorsStack(), /*paint_content=*/false);
+    bool submitted = false;
+    embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+    EXPECT_TRUE(submitted);
+  }
+
+  // An embedder with a registered overlay window and overlay content shown,
+  // so that its overlay surface exists and holds content. Returns the fake
+  // factory, whose last surface reports what a test tells it to.
+  FakeSurfaceFactory* ShowOverlayContent(
+      OHOSExternalViewEmbedder::FrameRequester request_frame = nullptr) {
+    auto factory = std::make_unique<FakeSurfaceFactory>(
+        FakeSurfaceFactory::Mode::kReturnGpu);
+    FakeSurfaceFactory* fake_factory = factory.get();
+    MakeEmbedder(std::move(factory), nullptr, request_frame);
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    embedder_->SetOverlayWindow(MakeOverlayWindow<0>());
+    SubmitOverlayContentFrame();
+    EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+    EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+    return fake_factory;
+  }
+
+  // Overlay content shown and then cleared: the overlay is empty and only
+  // waits to be let go.
+  FakeSurfaceFactory* ShowOverlayThenClear(
+      OHOSExternalViewEmbedder::FrameRequester request_frame = nullptr) {
+    FakeSurfaceFactory* fake_factory = ShowOverlayContent(request_frame);
+    SubmitOverlayLessFrame();
+    EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+    EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+    return fake_factory;
+  }
+
+  // Makes the accepted clear old enough for the release check.
+  void MakeTheClearOldEnough() {
+    embedder_->overlay_emptied_at_ =
+        fml::TimePoint::Now() -
+        OHOSExternalViewEmbedder::kOverlayReleaseInterval;
+  }
+
   fml::RefPtr<OHOSNativeWindow> MakeFakeWindow() {
     // handle=null 的 fake 窗口：IsValid()=false，使具体实现的
     // SetDisplayWindow 安全走 bind 失败分支，不触 NDK。
     return fml::MakeRefCounted<OHOSNativeWindow>(nullptr, true);
   }
 
-  fml::RefPtr<OHOSNativeWindow> MakeValidWindow(uintptr_t handle) {
+  // A registered-looking window for the overlay, one per |kTag|. Its handle
+  // is aligned storage that is never dereferenced: the fakes only ask
+  // IsValid(), and the geometry call is stubbed by GraphicStubKnobGuard.
+  template <size_t kTag>
+  static fml::RefPtr<OHOSNativeWindow> MakeOverlayWindow() {
     return fml::MakeRefCounted<OHOSNativeWindow>(
-        reinterpret_cast<OHNativeWindow*>(handle));
+        FakeHandle<OHNativeWindow*, kTag>::get());
   }
 
   void WaitIdle() {
@@ -767,7 +959,7 @@ class OHOSExternalViewEmbedderFrameTest : public ::testing::Test {
   std::unique_ptr<fml::Thread> thread_;
   std::unique_ptr<TaskRunners> task_runners_;
   std::shared_ptr<PlatformViewOHOSNapi> napi_facade_;
-  std::unique_ptr<OHOSExternalViewEmbedder> embedder_;
+  std::shared_ptr<OHOSExternalViewEmbedder> embedder_;
 };
 
 TEST_F(OHOSExternalViewEmbedderFrameTest, SubmitNoPlatformLayersSubmitsFrame) {
@@ -1013,7 +1205,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
       FakeSurfaceFactory::Mode::kReturnGpu, knobs));
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
 
-  auto window_a = MakeValidWindow(0x1000);
+  auto window_a = MakeOverlayWindow<0>();
   embedder_->SetOverlayWindow(window_a);
 
   PrerollView(1, 0, 0);
@@ -1023,7 +1215,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
   WaitIdle();
   EXPECT_TRUE(submitted_1);
   EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
-  EXPECT_TRUE(embedder_->overlay_layer_is_shown_->load());
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
 
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
   PrerollView(1, 0, 0);
@@ -1032,7 +1224,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
   embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted_2));
   WaitIdle();
   EXPECT_TRUE(submitted_2);
-  EXPECT_TRUE(embedder_->overlay_layer_is_shown_->load());
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
 
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
   PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
@@ -1042,7 +1234,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
   embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted_mid));
   WaitIdle();
   EXPECT_TRUE(submitted_mid);
-  EXPECT_TRUE(embedder_->overlay_layer_is_shown_->load());
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
 
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
   PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
@@ -1051,7 +1243,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
                                MakeFrame(&submitted_no_overlay));
   WaitIdle();
   EXPECT_TRUE(submitted_no_overlay);
-  EXPECT_FALSE(embedder_->overlay_layer_is_shown_->load());
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
 
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
   PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
@@ -1061,7 +1253,7 @@ TEST_F(OHOSExternalViewEmbedderFrameTest,
   WaitIdle();
   EXPECT_TRUE(submitted_need_clear_false);
 
-  embedder_->SetOverlayWindow(MakeValidWindow(0x2000));
+  embedder_->SetOverlayWindow(MakeOverlayWindow<1>());
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
   PrerollView(1, 0, 0);
   PrerollView(2, 10, 10);
@@ -1133,13 +1325,472 @@ TEST_F(OHOSExternalViewEmbedderFrameTest, OverlayLogsDoNotCrash) {
   MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
       FakeSurfaceFactory::Mode::kReturnGpu));
   embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
-  embedder_->SetOverlayWindow(MakeValidWindow(0x3000));
+  embedder_->SetOverlayWindow(MakeOverlayWindow<2>());
   PrerollView(1, 0, 0);
   PrerollView(2, 10, 10);
   bool submitted_gpu = false;
   embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted_gpu));
   WaitIdle();
   EXPECT_TRUE(submitted_gpu);
+}
+
+//------------------------------------------------------------------------------
+// Letting the overlay go: by the release check, at a size change and at the
+// background reclaim. The check is called directly, with the clear made old
+// enough by hand, so that no test waits for the check's period; one test at
+// the end covers the period itself.
+//------------------------------------------------------------------------------
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReleaseCheckHasNothingToDoWithoutAnOverlay) {
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+      FakeSurfaceFactory::Mode::kReturnNull));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+
+  embedder_->CheckOverlayRelease();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReleaseCheckKeepsAnOverlayClearedJustNow) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayThenClear();
+
+  embedder_->CheckOverlayRelease();
+
+  // The clear is not old enough to be sure it is on screen.
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReleaseCheckLetsGoAnOverlayThatStayedEmpty) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayThenClear();
+  MakeTheClearOldEnough();
+
+  embedder_->CheckOverlayRelease();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  // The overlay XComponent is to leave the tree; the platform view takes the
+  // request once, when that XComponent is gone.
+  EXPECT_TRUE(embedder_->overlay_xcomponent_return_.load());
+  EXPECT_TRUE(embedder_->TakeOverlayXComponentReturn());
+  EXPECT_FALSE(embedder_->TakeOverlayXComponentReturn());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReleaseCheckKeepsAnOverlayThatShowsContent) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayContent();
+  MakeTheClearOldEnough();
+
+  embedder_->CheckOverlayRelease();
+
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest, SizeChangeLetsGoAnEmptyOverlay) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayThenClear();
+
+  embedder_->PrepareFlutterView(DlISize(300, 300), 1.0);
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_TRUE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       SizeChangeKeepsTheClearAStaleOverlayOwes) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayContent();
+
+  embedder_->PrepareFlutterView(DlISize(300, 300), 1.0);
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+  // The frame the old surface showed is still up: the first frame at the new
+  // size has to clear it.
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  embedder_->PrepareFlutterView(DlISize(300, 300), 1.0);
+  PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
+  PrerollView(2, 10, 10, MutatorsStack(), /*paint_content=*/false);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+  EXPECT_TRUE(submitted);
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest, ReclaimLetsGoAnEmptyOverlay) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayThenClear();
+
+  embedder_->ReleaseOverlaySurfaceForReclaim();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_TRUE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReclaimKeepsTheClearAnOverlayWithContentOwes) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayContent();
+
+  embedder_->ReleaseOverlaySurfaceForReclaim();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ReclaimOfAnOverlayThatIsAlreadyGoneOwesNothing) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayContent();
+  embedder_->ReleaseOverlaySurfaceForReclaim();
+
+  embedder_->ReleaseOverlaySurfaceForReclaim();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_FALSE(embedder_->overlay_xcomponent_return_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ContentDrawnWhileTheXComponentLeavesIsDrawnAgain) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  ShowOverlayThenClear();
+  MakeTheClearOldEnough();
+  embedder_->CheckOverlayRelease();
+
+  // Content arrives while the released overlay's XComponent is still on the
+  // tree, with its window still registered.
+  SubmitOverlayContentFrame();
+
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  // What was drawn there is lost with that XComponent, so it stays to be done.
+  EXPECT_TRUE(embedder_->overlay_content_pending_.load());
+
+  // The XComponent is gone and a fresh one has registered its window.
+  EXPECT_TRUE(embedder_->TakeOverlayXComponentReturn());
+  embedder_->TearDownOverlayWindow();
+  embedder_->SetOverlayWindow(MakeOverlayWindow<1>());
+  SubmitOverlayContentFrame();
+
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_content_pending_.load());
+}
+
+//------------------------------------------------------------------------------
+// Frames whose overlay regions were not painted.
+//------------------------------------------------------------------------------
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       RegionsWithoutAWindowArePendingAndOweNoClear) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+      FakeSurfaceFactory::Mode::kReturnGpu));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+
+  SubmitOverlayContentFrame();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_TRUE(embedder_->overlay_content_pending_.load());
+  // Nothing reached the overlay, so there is nothing to clear.
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+
+  // A window is registered: the pending regions are drawn.
+  embedder_->SetOverlayWindow(MakeOverlayWindow<0>());
+  SubmitOverlayContentFrame();
+
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_FALSE(embedder_->overlay_content_pending_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       RegionsArePendingAlsoWhenTheSurfaceCannotBeCreated) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  int frames_requested = 0;
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+                   FakeSurfaceFactory::Mode::kReturnNull),
+               nullptr, [&frames_requested]() { ++frames_requested; });
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<0>());
+
+  SubmitOverlayContentFrame();
+
+  EXPECT_EQ(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_TRUE(embedder_->overlay_content_pending_.load());
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+
+  // The window is registered, so the first dropped frame asks for one frame
+  // itself, in case it arrived between the lookup and the pending mark. The
+  // frames after it do not: a surface that keeps failing to be created must
+  // not turn into a frame loop.
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+  SubmitOverlayContentFrame();
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+}
+
+//------------------------------------------------------------------------------
+// Whether a clear counts depends on what the backend reports.
+//------------------------------------------------------------------------------
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       AClearTheBackendReportsPresentedCounts) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  FakeSurfaceFactory* factory = ShowOverlayContent();
+  factory->last_surface_->reported_present_result =
+      SurfacePresentResult::kPresented;
+
+  SubmitOverlayLessFrame();
+
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       AClearTheBackendReportsDroppedDoesNotCount) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  FakeSurfaceFactory* factory = ShowOverlayContent();
+  factory->last_surface_->reported_present_result =
+      SurfacePresentResult::kFailed;
+
+  SubmitOverlayLessFrame();
+
+  // The stale content may still be up: the overlay still owes a clear.
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  MakeTheClearOldEnough();
+  embedder_->CheckOverlayRelease();
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+
+  // A later clear that the backend does not report is taken at Submit()'s word.
+  SubmitOverlayLessFrame();
+
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       ASuboptimalPresentationCountsAsTaken) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  FakeSurfaceFactory* factory = ShowOverlayContent();
+  factory->last_surface_->reported_present_result =
+      SurfacePresentResult::kSuboptimal;
+
+  SubmitOverlayLessFrame();
+
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       AClearThatWasNotTakenHasAFrameRequestedForItsRetry) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  int frames_requested = 0;
+  FakeSurfaceFactory* factory =
+      ShowOverlayContent([&frames_requested]() { ++frames_requested; });
+  factory->last_surface_->reported_present_result =
+      SurfacePresentResult::kFailed;
+  SubmitOverlayLessFrame();
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+
+  // The page shows nothing new, so no frame comes to retry the clear.
+  embedder_->CheckOverlayRelease();
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+
+  // The retried frame got its clear through: nothing is asked any more.
+  SubmitOverlayLessFrame();
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+  embedder_->CheckOverlayRelease();
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+}
+
+//------------------------------------------------------------------------------
+// Whether content reached the screen depends on what the backend reports too.
+//------------------------------------------------------------------------------
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       AContentFrameTheBackendDidNotTakeIsStillToBeDrawn) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  int frames_requested = 0;
+  FakeSurfaceFactory* factory =
+      ShowOverlayContent([&frames_requested]() { ++frames_requested; });
+  factory->last_surface_->reported_present_result =
+      SurfacePresentResult::kFailed;
+
+  SubmitOverlayContentFrame();
+
+  // Nothing new reached the screen: the older content is what is still up,
+  // the new content is still to be drawn, and as after a clear that was not
+  // taken the check asks for the frame that draws it.
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_TRUE(embedder_->overlay_content_pending_.load());
+  embedder_->CheckOverlayRelease();
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+
+  // That frame got through: nothing is still to be drawn or asked for.
+  SubmitOverlayContentFrame();
+  EXPECT_TRUE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_FALSE(embedder_->overlay_content_pending_.load());
+  embedder_->CheckOverlayRelease();
+  WaitIdle();
+  EXPECT_EQ(frames_requested, 1);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       AFirstContentFrameTheBackendDidNotTakeShowsNothing) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  // The backend takes no frame at all: the two passes of a new surface's
+  // first picture included.
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+                   FakeSurfaceFactory::Mode::kReturnGpu, nullptr, nullptr,
+                   SurfacePresentResult::kFailed),
+               nullptr);
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<0>());
+
+  SubmitOverlayContentFrame();
+
+  // Nothing reached the screen: the overlay does not count as showing
+  // content, and its regions are still to be drawn.
+  EXPECT_NE(embedder_->overlay_gpu_surface_.get(), nullptr);
+  EXPECT_FALSE(embedder_->overlay_had_content_last_frame_);
+  EXPECT_TRUE(embedder_->overlay_content_pending_.load());
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       CreatedEmbedderLetsGoAnIdleOverlayOnItsOwn) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  // The release check starts with the overlay surface and refers to the
+  // embedder through a weak pointer, so the embedder is held through the
+  // shared pointer Create() hands out.
+  embedder_ = OHOSExternalViewEmbedder::Create(
+      nullptr, napi_facade_,
+      std::make_unique<FakeSurfaceFactory>(
+          FakeSurfaceFactory::Mode::kReturnGpu),
+      *task_runners_);
+  auto raster_runner = task_runners_->GetRasterTaskRunner();
+  // With no overlay surface there is nothing for the check to do, so none is
+  // pending.
+  EXPECT_FALSE(embedder_->overlay_release_check_armed_);
+  // The check reads the overlay on the raster task runner, so the embedder is
+  // driven there as well, and only while this thread waits.
+  bool overlay_exists = false;
+  bool check_armed = false;
+  fml::AutoResetWaitableEvent driven;
+  raster_runner->PostTask([this, &driven, overlay_exists_out = &overlay_exists,
+                           check_armed_out = &check_armed]() {
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    embedder_->SetOverlayWindow(MakeOverlayWindow<0>());
+    PrerollView(1, 0, 0);
+    PrerollView(2, 10, 10);
+    bool submitted = false;
+    embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    PrerollView(1, 0, 0, MutatorsStack(), /*paint_content=*/false);
+    PrerollView(2, 10, 10, MutatorsStack(), /*paint_content=*/false);
+    embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+    *overlay_exists_out = embedder_->overlay_gpu_surface_ != nullptr;
+    // The surface is what started the check.
+    *check_armed_out = embedder_->overlay_release_check_armed_;
+    driven.Signal();
+  });
+  ASSERT_FALSE(driven.WaitWithTimeout(kThreadWait));
+  EXPECT_TRUE(overlay_exists);
+  EXPECT_TRUE(check_armed);
+
+  // The check comes at the end of every period and lets the overlay go at
+  // the first one that finds the clear a period old. The overlay is looked at
+  // on the raster task runner, once per quarter of a period, for two periods
+  // and a half.
+  std::atomic<bool> released{false};
+  bool check_armed_after_release = true;
+  fml::AutoResetWaitableEvent looked;
+  const fml::TimeDelta period =
+      OHOSExternalViewEmbedder::kOverlayReleaseInterval;
+  std::function<void(int)> look;
+  look = [this, &released, &check_armed_after_release, &looked, &look, period,
+          raster_runner](int looks_left) {
+    const bool gone = embedder_->overlay_gpu_surface_ == nullptr;
+    if (gone || looks_left <= 1) {
+      released = gone;
+      if (gone) {
+        // Released: the surface is gone, and with it the check.
+        check_armed_after_release = embedder_->overlay_release_check_armed_;
+      }
+      looked.Signal();
+      return;
+    }
+    raster_runner->PostDelayedTask(
+        [look, looks_left]() { look(looks_left - 1); }, period / 4);
+  };
+  raster_runner->PostDelayedTask([look]() { look(kOverlayLooks); }, period / 4);
+
+  ASSERT_FALSE(looked.WaitWithTimeout(period * 3));
+  EXPECT_TRUE(released.load());
+  EXPECT_FALSE(check_armed_after_release);
+
+  // The overlay is created once more: the check starts again with it.
+  fml::AutoResetWaitableEvent driven_again;
+  bool check_armed_again = false;
+  raster_runner->PostTask([this, &driven_again, &check_armed_again]() {
+    embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+    PrerollView(1, 0, 0);
+    PrerollView(2, 10, 10);
+    bool submitted = false;
+    embedder_->SubmitFlutterView(0, nullptr, nullptr, MakeFrame(&submitted));
+    check_armed_again = embedder_->overlay_release_check_armed_;
+    driven_again.Signal();
+  });
+  ASSERT_FALSE(driven_again.WaitWithTimeout(kThreadWait));
+  EXPECT_TRUE(check_armed_again);
 }
 
 TEST_F(OHOSExternalViewEmbedderFrameTest, TeardownDrainsOverlayState) {
@@ -1155,6 +1806,173 @@ TEST_F(OHOSExternalViewEmbedderFrameTest, TeardownDrainsOverlayState) {
   embedder_->TearDownOverlayWindow();
   embedder_->Teardown();
   EXPECT_TRUE(submitted);
+}
+
+//------------------------------------------------------------------------------
+// Order of the main frame and the overlay in SubmitFlutterView. With kOpenGLES
+// the main frame is submitted before the overlay surface is created or
+// acquired: the overlay's AcquireFrame/Submit makes the overlay the current
+// EGL surface, and a main frame submitted after that fails with
+// EGL_BAD_SURFACE. The other backends keep the original order, overlay first.
+// The main frame is submitted exactly once on every path.
+//------------------------------------------------------------------------------
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       GLSubmitsMainFrameBeforeOverlayCreateAndAcquire) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  auto knobs = std::make_shared<OverlayGpuKnobs>();
+  auto order_log = std::make_shared<SubmitOrderLog>();
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+                   FakeSurfaceFactory::Mode::kReturnGpu, knobs, order_log),
+               std::make_shared<OHOSContext>(OHOSRenderingAPI::kOpenGLES));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<3>());
+
+  PrerollView(1, 0, 0);
+  PrerollView(2, 10, 10);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr,
+                               MakeOrderedFrame(order_log, &submitted));
+  WaitIdle();
+  ASSERT_TRUE(submitted);
+  ASSERT_EQ(order_log->Count("main_submit"), 1u);
+
+  const auto main_at = order_log->FirstIndexOf("main_submit");
+  const auto factory_at = order_log->FirstIndexOf("overlay_factory_create");
+  const auto acquire_at = order_log->FirstIndexOf("overlay_acquire");
+  const auto overlay_at = order_log->FirstIndexOf("overlay_submit");
+  ASSERT_TRUE(main_at.has_value());
+  ASSERT_TRUE(factory_at.has_value());
+  ASSERT_TRUE(acquire_at.has_value());
+  ASSERT_TRUE(overlay_at.has_value());
+  // GL: the main frame goes before the overlay surface is created, acquired and
+  // submitted.
+  EXPECT_LT(*main_at, *factory_at);
+  EXPECT_LT(*main_at, *acquire_at);
+  EXPECT_LT(*main_at, *overlay_at);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       VulkanKeepsOverlayBeforeMainFrameOrder) {
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  auto knobs = std::make_shared<OverlayGpuKnobs>();
+  auto order_log = std::make_shared<SubmitOrderLog>();
+  MakeEmbedder(
+      std::make_unique<FakeSurfaceFactory>(FakeSurfaceFactory::Mode::kReturnGpu,
+                                           knobs, order_log),
+      std::make_shared<OHOSContext>(OHOSRenderingAPI::kImpellerVulkan));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<4>());
+
+  PrerollView(1, 0, 0);
+  PrerollView(2, 10, 10);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr,
+                               MakeOrderedFrame(order_log, &submitted));
+  WaitIdle();
+  ASSERT_TRUE(submitted);
+  ASSERT_EQ(order_log->Count("main_submit"), 1u);
+
+  const auto main_at = order_log->FirstIndexOf("main_submit");
+  const auto acquire_at = order_log->FirstIndexOf("overlay_acquire");
+  const auto overlay_at = order_log->FirstIndexOf("overlay_submit");
+  ASSERT_TRUE(main_at.has_value());
+  ASSERT_TRUE(acquire_at.has_value());
+  ASSERT_TRUE(overlay_at.has_value());
+  // Not GL (marked Vulkan here): the original order, overlay acquire and submit
+  // before the main frame.
+  EXPECT_LT(*acquire_at, *main_at);
+  EXPECT_LT(*overlay_at, *main_at);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       GLWithoutOverlayWindowSubmitsMainFrameOnce) {
+  // GL context without a registered overlay window: EnsureOverlaySurface
+  // returns at the window lookup (the factory is not called), the overlay
+  // regions are dropped and the main frame is submitted exactly once.
+  auto knobs = std::make_shared<OverlayGpuKnobs>();
+  auto order_log = std::make_shared<SubmitOrderLog>();
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+                   FakeSurfaceFactory::Mode::kReturnGpu, knobs, order_log),
+               std::make_shared<OHOSContext>(OHOSRenderingAPI::kOpenGLES));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+
+  PrerollView(1, 0, 0);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr,
+                               MakeOrderedFrame(order_log, &submitted));
+  WaitIdle();
+  ASSERT_TRUE(submitted);
+  EXPECT_EQ(order_log->Count("main_submit"), 1u);
+  EXPECT_EQ(order_log->Count("overlay_factory_create"), 0u);
+  EXPECT_EQ(order_log->Count("overlay_submit"), 0u);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       GLOverlayAcquireFailureStillSubmitsMainFrameOnce) {
+  // GL with the overlay AcquireFrame returning null: the main frame was
+  // submitted first (before the overlay surface is created); the failure goes
+  // on along the usual path: one main frame, no overlay submit.
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  auto knobs = std::make_shared<OverlayGpuKnobs>();
+  knobs->acquire_null.store(true);
+  auto order_log = std::make_shared<SubmitOrderLog>();
+  MakeEmbedder(std::make_unique<FakeSurfaceFactory>(
+                   FakeSurfaceFactory::Mode::kReturnGpu, knobs, order_log),
+               std::make_shared<OHOSContext>(OHOSRenderingAPI::kOpenGLES));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<5>());
+
+  PrerollView(1, 0, 0);
+  PrerollView(2, 10, 10);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr,
+                               MakeOrderedFrame(order_log, &submitted));
+  WaitIdle();
+  ASSERT_TRUE(submitted);
+  EXPECT_EQ(order_log->Count("main_submit"), 1u);
+  EXPECT_EQ(order_log->Count("overlay_acquire"), 0u);
+  EXPECT_EQ(order_log->Count("overlay_submit"), 0u);
+
+  const auto main_at = order_log->FirstIndexOf("main_submit");
+  const auto factory_at = order_log->FirstIndexOf("overlay_factory_create");
+  ASSERT_TRUE(main_at.has_value());
+  ASSERT_TRUE(factory_at.has_value());
+  EXPECT_LT(*main_at, *factory_at);
+}
+
+TEST_F(OHOSExternalViewEmbedderFrameTest,
+       VulkanOverlayAcquireFailureSubmitsMainFrameOnce) {
+  // Not GL with a failing overlay acquire: the main frame takes the original
+  // submit-last path and is still submitted exactly once.
+  GraphicStubKnobGuard guard;
+  g_stub_geometry_width = 200;
+  g_stub_geometry_height = 200;
+  auto knobs = std::make_shared<OverlayGpuKnobs>();
+  knobs->acquire_null.store(true);
+  auto order_log = std::make_shared<SubmitOrderLog>();
+  MakeEmbedder(
+      std::make_unique<FakeSurfaceFactory>(FakeSurfaceFactory::Mode::kReturnGpu,
+                                           knobs, order_log),
+      std::make_shared<OHOSContext>(OHOSRenderingAPI::kImpellerVulkan));
+  embedder_->PrepareFlutterView(DlISize(200, 200), 1.0);
+  embedder_->SetOverlayWindow(MakeOverlayWindow<6>());
+
+  PrerollView(1, 0, 0);
+  PrerollView(2, 10, 10);
+  bool submitted = false;
+  embedder_->SubmitFlutterView(0, nullptr, nullptr,
+                               MakeOrderedFrame(order_log, &submitted));
+  WaitIdle();
+  ASSERT_TRUE(submitted);
+  EXPECT_EQ(order_log->Count("main_submit"), 1u);
+  EXPECT_EQ(order_log->Count("overlay_submit"), 0u);
 }
 
 namespace {

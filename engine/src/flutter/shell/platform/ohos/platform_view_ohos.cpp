@@ -145,6 +145,15 @@ PlatformViewOHOS::PlatformViewOHOS(
         << "Could not create surface from invalid HarmonyOS context.";
     surface_factory_ = std::make_shared<OhosSurfaceFactoryImpl>(ohos_context_);
     ohos_surface_ = surface_factory_->CreateSurface();
+    if (hybrid_composition_enabled_ && ohos_surface_ &&
+        ohos_context_->RenderingApi() == OHOSRenderingAPI::kImpellerVulkan) {
+      // Has to precede the first SetDisplayWindow, which creates the swapchain.
+      // Kept out of the log statement: its operands are not evaluated unless
+      // verbose logging is on.
+      const bool image_count_enabled = ohos_surface_->EnableHcppImageCount();
+      FML_LOG(INFO) << "HCPP main surface: HCPP image count "
+                    << (image_count_enabled ? "enabled" : "not available");
+    }
 
     // PrepareGpuSurface preloads the GPUSurface, which in turn preloads the
     // Vulkan rendering pipeline. This helps reduce the time between application
@@ -224,14 +233,7 @@ void PlatformViewOHOS::NotifyCreate(
           }
         });
 
-    {
-      std::lock_guard<std::mutex> lock(*bridge_mutex_);
-      while (!semantics_queue_.empty()) {
-        auto semantics = semantics_queue_.front();
-        semantics_queue_.pop();
-        bridge_->UpdateNodeTree(semantics.first);
-      }
-    }
+    DrainPendingSemanticsUpdates();
   } else {
     FML_LOG(ERROR) << "GpuReclaim: NotifyCreate skipped, surface is null";
   }
@@ -762,6 +764,15 @@ void PlatformViewOHOS::UpdateSemantics(
   bridge_->UpdateNodeTree(update);
 }
 
+void PlatformViewOHOS::DrainPendingSemanticsUpdates() {
+  std::lock_guard<std::mutex> lock(*bridge_mutex_);
+  while (!semantics_queue_.empty()) {
+    auto semantics = semantics_queue_.front();
+    semantics_queue_.pop();
+    bridge_->UpdateNodeTree(semantics.first);
+  }
+}
+
 // |PlatformView|
 void PlatformViewOHOS::HandlePlatformMessage(
     std::unique_ptr<flutter::PlatformMessage> message) {
@@ -846,8 +857,15 @@ PlatformViewOHOS::CreateExternalViewEmbedder() {
   if (hybrid_composition_enabled_) {
     // HCPP (unchanged): hybrid composition embedder.
     if (!ohos_external_view_embedder_) {
-      ohos_external_view_embedder_ = std::make_shared<OHOSExternalViewEmbedder>(
-          ohos_context_, napi_facade_, surface_factory_, task_runners_);
+      // The embedder asks from the raster thread and is handed the platform
+      // task runner first; ScheduleFrame() belongs to that thread.
+      ohos_external_view_embedder_ = OHOSExternalViewEmbedder::Create(
+          ohos_context_, napi_facade_, surface_factory_, task_runners_,
+          [weak_this = GetWeakPtr()]() {
+            if (weak_this) {
+              weak_this->ScheduleFrame();
+            }
+          });
       // Deliver an overlay window that arrived before the embedder existed
       // (see SetHybridCompositionOverlayWindow).
       if (pending_overlay_window_ != nullptr) {
@@ -912,6 +930,12 @@ void PlatformViewOHOS::SetHybridCompositionOverlayWindow(void* window) {
         static_cast<OHNativeWindow*>(window), false);
   }
   ohos_external_view_embedder_->SetOverlayWindow(std::move(native_window));
+  // The overlay XComponent was just put back on the tree after a frame had
+  // to drop its overlay regions; draw them in a new frame.
+  if (window != nullptr &&
+      ohos_external_view_embedder_->OverlayContentPending()) {
+    PlatformView::ScheduleFrame();
+  }
 }
 
 void PlatformViewOHOS::ClearHybridCompositionOverlayWindowSync() {
@@ -926,6 +950,10 @@ void PlatformViewOHOS::ClearHybridCompositionOverlayWindowSync() {
         latch.Signal();
       });
   latch.Wait();
+
+  if (ohos_external_view_embedder_->TakeOverlayXComponentReturn()) {
+    ohos_external_view_embedder_->RequestOverlayXComponent();
+  }
 }
 
 // |PlatformView|
@@ -1917,7 +1945,9 @@ void PlatformViewOHOS::ExecuteReclaimAggressiveCore() {
   const bool is_skia = (context_ptr && context_ptr->RenderingApi() ==
                                            OHOSRenderingAPI::kOpenGLES);
 
-  RunOnRasterAndWait([surface_ptr, context_ptr, is_skia]() {
+  auto hcpp_embedder = ohos_external_view_embedder_;
+
+  RunOnRasterAndWait([surface_ptr, context_ptr, is_skia, hcpp_embedder]() {
     if (is_skia) {
       TryFreeSkiaGpuResources(surface_ptr, context_ptr);
     }
@@ -1925,6 +1955,9 @@ void PlatformViewOHOS::ExecuteReclaimAggressiveCore() {
     if (surface_ptr) {
       surface_ptr->TeardownOnScreenContext();
       FML_LOG(WARNING) << "GpuReclaim: [Raster] Surface torn down";
+    }
+    if (hcpp_embedder) {
+      hcpp_embedder->ReleaseOverlaySurfaceForReclaim();
     }
   });
   FML_LOG(WARNING) << "GpuReclaim: Aggressive reclaim completed";

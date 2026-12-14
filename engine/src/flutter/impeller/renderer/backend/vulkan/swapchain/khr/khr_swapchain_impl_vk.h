@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "impeller/geometry/size.h"
@@ -36,7 +37,8 @@ class KHRSwapchainImplVK final
       vk::UniqueSurfaceKHR surface,
       const ISize& size,
       bool enable_msaa = true,
-      vk::SwapchainKHR old_swapchain = VK_NULL_HANDLE);
+      vk::SwapchainKHR old_swapchain = VK_NULL_HANDLE,
+      bool is_hcpp = false);
 
   ~KHRSwapchainImplVK();
 
@@ -75,6 +77,14 @@ class KHRSwapchainImplVK final
 
   void SetRenderArea(std::optional<IRect> area) { render_area_ = area; };
 
+  /// @brief Return the result of the last presentation and clear it. A result
+  ///        exists once Present reached vkQueuePresentKHR.
+  std::optional<vk::Result> ConsumeLastPresentResult() {
+    const std::optional<vk::Result> result = last_present_result_;
+    last_present_result_.reset();
+    return result;
+  }
+
  private:
   // Buffer-chain observability: logs every acquire/present failure with
   // the failure reason and the acquire sequence number, so any surviving
@@ -100,6 +110,7 @@ class KHRSwapchainImplVK final
   size_t current_frame_ = 0u;
   ISize size_;
   std::optional<IRect> render_area_;
+  std::optional<vk::Result> last_present_result_;
   bool support_present_damage_ = false;
   bool enable_msaa_ = true;
   bool is_valid_ = false;
@@ -108,7 +119,8 @@ class KHRSwapchainImplVK final
                      vk::UniqueSurfaceKHR surface,
                      const ISize& size,
                      bool enable_msaa,
-                     vk::SwapchainKHR old_swapchain);
+                     vk::SwapchainKHR old_swapchain,
+                     bool is_hcpp);
 
   bool Present(const std::shared_ptr<KHRSwapchainImageVK>& image,
                uint32_t index);

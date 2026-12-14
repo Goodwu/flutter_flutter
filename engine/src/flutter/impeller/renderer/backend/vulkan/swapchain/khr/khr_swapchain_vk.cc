@@ -14,13 +14,12 @@ namespace impeller {
 KHRSwapchainVK::KHRSwapchainVK(const std::shared_ptr<Context>& context,
                                vk::UniqueSurfaceKHR surface,
                                const ISize& size,
-                               bool enable_msaa)
-    : size_(size), enable_msaa_(enable_msaa) {
-  auto impl = KHRSwapchainImplVK::Create(context,             //
-                                         std::move(surface),  //
-                                         size_,               //
-                                         enable_msaa_         //
-  );
+                               bool enable_msaa,
+                               bool is_hcpp)
+    : size_(size), enable_msaa_(enable_msaa), is_hcpp_(is_hcpp) {
+  auto impl =
+      KHRSwapchainImplVK::Create(context, std::move(surface), size_,
+                                 enable_msaa_, VK_NULL_HANDLE, is_hcpp_);
   if (!impl || !impl->IsValid()) {
     VALIDATION_LOG << "Failed to create SwapchainVK implementation.";
     return;
@@ -90,12 +89,9 @@ std::unique_ptr<Surface> KHRSwapchainVK::AcquireNextDrawable(
   auto context = impl_->GetContext();
   auto [surface, old_swapchain] = impl_->DestroySwapchain();
 
-  auto new_impl = KHRSwapchainImplVK::Create(context,             //
-                                             std::move(surface),  //
-                                             size_,               //
-                                             enable_msaa_,        //
-                                             *old_swapchain       //
-  );
+  auto new_impl =
+      KHRSwapchainImplVK::Create(context, std::move(surface), size_,
+                                 enable_msaa_, *old_swapchain, is_hcpp_);
   if (!new_impl || !new_impl->IsValid()) {
     VALIDATION_LOG << "Could not update swapchain.";
     // The old swapchain is dead because we took its surface. This is
@@ -133,6 +129,13 @@ void KHRSwapchainVK::SetRenderArea(std::optional<IRect> area) {
   if (IsValid()) {
     impl_->SetRenderArea(area);
   }
+}
+
+std::optional<vk::Result> KHRSwapchainVK::ConsumeLastPresentResult() {
+  if (!IsValid()) {
+    return std::nullopt;
+  }
+  return impl_->ConsumeLastPresentResult();
 }
 
 }  // namespace impeller

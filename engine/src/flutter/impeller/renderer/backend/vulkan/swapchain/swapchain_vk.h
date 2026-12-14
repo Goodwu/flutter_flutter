@@ -6,6 +6,7 @@
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_SWAPCHAIN_SWAPCHAIN_VK_H_
 
 #include <memory>
+#include <optional>
 
 #include "flutter/fml/build_config.h"
 #include "impeller/geometry/size.h"
@@ -37,7 +38,8 @@ class SwapchainVK {
       const std::shared_ptr<Context>& context,
       vk::UniqueSurfaceKHR surface,
       const ISize& size,
-      bool enable_msaa = true);
+      bool enable_msaa = true,
+      bool is_hcpp = false);
 
 #if FML_OS_ANDROID
   static std::shared_ptr<SwapchainVK> Create(
@@ -71,6 +73,13 @@ class SwapchainVK {
   virtual int GetImagesCount() = 0;
 
   virtual void SetRenderArea(std::optional<IRect> area) = 0;
+
+  /// @brief Return the producer-side result of the last presentation and
+  ///        clear it. Returns nullopt unless a presentation was recorded since
+  ///        the previous call. Backends that cannot report it return nullopt.
+  virtual std::optional<vk::Result> ConsumeLastPresentResult() {
+    return std::nullopt;
+  }
 
  protected:
   SwapchainVK();
