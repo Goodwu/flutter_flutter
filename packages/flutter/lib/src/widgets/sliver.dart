@@ -26,6 +26,7 @@ import 'package:flutter/rendering.dart';
 import 'automatic_keep_alive.dart';
 import 'basic.dart';
 import 'framework.dart';
+import 'image_residency_sliver.dart';
 import 'scroll_delegate.dart';
 
 /// A base class for slivers that have [KeepAlive] children.
@@ -940,6 +941,47 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
 
   final bool _replaceMovedChildren;
 
+  SliverImageResidency? _residency;
+
+  SliverImageResidency? _ensureResidency() {
+    if (_residency == null && !SliverImageResidency.isEnabled) {
+      return null;
+    }
+    return _residency ??= _sliverElementResidency[this] = SliverImageResidency(
+      context: this,
+      renderObject: renderObject,
+      isBuildingItem: () => _currentlyUpdatingChildIndex != null,
+    );
+  }
+
+  @override
+  void attachRenderObject(Object? newSlot) {
+    super.attachRenderObject(newSlot);
+    _ensureResidency()?.updateScope();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A GlobalKey move changes inherited scopes before the render object is
+    // attached again; rebind only once it is attached.
+    if (renderObject.parent != null) {
+      _ensureResidency()?.updateScope();
+    }
+  }
+
+  @override
+  void deactivate() {
+    _residency?.deactivate();
+    super.deactivate();
+  }
+
+  @override
+  void unmount() {
+    _residency?.unmount();
+    super.unmount();
+  }
+
   @override
   RenderSliverMultiBoxAdaptor get renderObject => super.renderObject as RenderSliverMultiBoxAdaptor;
 
@@ -961,6 +1003,7 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
 
   @override
   void performRebuild() {
+    _residency?.markNeedsLayoutRecheck();
     super.performRebuild();
     _currentBeforeChild = null;
     var childrenUpdated = false;
@@ -1013,6 +1056,10 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
           // The layout offset of the child being moved is no longer accurate.
           if (childParentData != null) {
             childParentData.layoutOffset = null;
+          }
+          final RenderObject? movedChild = _childElements[index]!.renderObject;
+          if (movedChild is RenderBox) {
+            _residency?.invalidateChildSnapshot(movedChild);
           }
 
           newChildren[newIndex] = _childElements[index];
@@ -1098,6 +1145,7 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
     assert(child.slot != null);
     assert(_childElements.containsKey(child.slot));
     _childElements.remove(child.slot);
+    _residency?.forgetRenderBox(child.renderObject);
     super.forgetChild(child);
   }
 
@@ -1223,6 +1271,7 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
     final int firstIndex = _childElements.firstKey() ?? 0;
     final int lastIndex = _childElements.lastKey() ?? 0;
     (widget as SliverMultiBoxAdaptorWidget).delegate.didFinishLayout(firstIndex, lastIndex);
+    _residency?.didFinishLayout();
   }
 
   int? _currentlyUpdatingChildIndex;
@@ -1269,6 +1318,7 @@ class SliverMultiBoxAdaptorElement extends RenderObjectElement
   void removeRenderObjectChild(covariant RenderObject child, int slot) {
     assert(_currentlyUpdatingChildIndex != null);
     renderObject.remove(child as RenderBox);
+    _residency?.forgetRenderBox(child);
   }
 
   @override
@@ -1922,3 +1972,12 @@ class _RenderSliverEnsureSemantics extends RenderProxySliver {
   @override
   bool get ensureSemantics => true;
 }
+
+final Expando<SliverImageResidency> _sliverElementResidency = Expando<SliverImageResidency>(
+  'SliverMultiBoxAdaptorElement.residency',
+);
+
+/// Whether [element] publishes item visibility to descendant images.
+@internal
+bool sliverImageResidencyTracksItems(SliverMultiBoxAdaptorElement element) =>
+    _sliverElementResidency[element]?.tracksItems ?? false;

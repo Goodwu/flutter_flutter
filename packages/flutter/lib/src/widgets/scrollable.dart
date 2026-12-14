@@ -23,11 +23,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../painting/image_residency.dart';
 import '../rendering/ohos_inspector.dart';
-
 import 'basic.dart';
 import 'framework.dart';
 import 'gesture_detector.dart';
+import 'image_residency_scope.dart';
 import 'media_query.dart';
 import 'notification_listener.dart';
 import 'restoration.dart';
@@ -69,6 +70,15 @@ typedef TwoDimensionalViewportBuilder =
 // ensureVisible. The returned ScrollableState's context is used to find the
 // next potential ancestor Scrollable.
 typedef _EnsureVisibleResults = (List<Future<void>>, ScrollableState);
+
+// The existing Scrollable identity prevents nested/custom viewport content
+// from inheriting the outer list's item gate. No per-item scope is inserted.
+Widget _imageResidencyViewport(BuildContext context, Widget viewport) {
+  final ImageResidencyBinding? binding = ImageResidencyScope.maybeOf(context);
+  return binding == null
+      ? viewport
+      : ImageResidencyScope(binding: binding.inScrollScope(context), child: viewport);
+}
 
 /// A widget that manages scrolling in one dimension and informs the [Viewport]
 /// through which the content is viewed.
@@ -1037,7 +1047,7 @@ class ScrollableState extends State<Scrollable>
             child: IgnorePointer(
               key: _ignorePointerKey,
               ignoring: _shouldIgnorePointer,
-              child: widget.viewportBuilder(context, position),
+              child: _imageResidencyViewport(context, widget.viewportBuilder(context, position)),
             ),
           ),
         ),

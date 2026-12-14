@@ -12,9 +12,12 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 
+import '../painting/image_residency.dart';
+import '../rendering/proxy_box.dart' show RenderImageResidencyDecoratedBox;
 import 'basic.dart';
 import 'framework.dart';
 import 'image.dart';
+import 'image_residency_scope.dart';
 
 // Examples can assume:
 // late BuildContext context;
@@ -79,8 +82,23 @@ class DecoratedBox extends SingleChildRenderObjectWidget {
   /// Whether to paint the box decoration behind or in front of the child.
   final DecorationPosition position;
 
+  ImageResidencyBinding? _imageBinding(BuildContext context) {
+    final Decoration current = decoration;
+    return current is BoxDecoration && current.image != null
+        ? ImageResidencyScope.of(context)
+        : null;
+  }
+
   @override
   RenderDecoratedBox createRenderObject(BuildContext context) {
+    if (ohosImagePinEnabled && ImageResidencyBridge.instance.enabled) {
+      return RenderImageResidencyDecoratedBox(
+        decoration: decoration,
+        position: position,
+        configuration: createLocalImageConfiguration(context),
+        binding: _imageBinding(context),
+      );
+    }
     return RenderDecoratedBox(
       decoration: decoration,
       position: position,
@@ -94,6 +112,9 @@ class DecoratedBox extends SingleChildRenderObjectWidget {
       ..decoration = decoration
       ..configuration = createLocalImageConfiguration(context)
       ..position = position;
+    if (ohosImagePinEnabled && renderObject is RenderImageResidencyDecoratedBox) {
+      renderObject.updateImageResidencyBinding(_imageBinding(context));
+    }
   }
 
   @override

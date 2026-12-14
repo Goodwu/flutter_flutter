@@ -14,12 +14,14 @@ import 'dart:ui'
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 
+import '../painting/image_residency.dart';
 import '../rendering/ohos_inspector.dart';
 import 'binding.dart';
 import 'focus_manager.dart';
 import 'focus_scope.dart';
 import 'focus_traversal.dart';
 import 'framework.dart';
+import 'image_residency_scope.dart';
 import 'lookup_boundary.dart';
 import 'media_query.dart';
 
@@ -387,7 +389,15 @@ class RawView extends StatelessWidget {
       builder: (BuildContext context, PipelineOwner owner) {
         return _ViewScope(
           view: view,
-          child: _PipelineOwnerScope(pipelineOwner: owner, child: child),
+          child: _PipelineOwnerScope(
+            pipelineOwner: owner,
+            child: ImageResidencyBridge.instance.enabled
+                ? ImageResidencyScope(
+                    binding: ImageResidencyBinding.forView(view.viewId),
+                    child: child,
+                  )
+                : child,
+          ),
         );
       },
     );

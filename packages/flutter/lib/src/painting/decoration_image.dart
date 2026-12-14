@@ -23,6 +23,7 @@ import 'borders.dart';
 import 'box_fit.dart';
 import 'debug.dart';
 import 'image_provider.dart';
+import 'image_residency.dart';
 import 'image_stream.dart';
 
 /// How to paint any portions of a box not covered by an image.
@@ -317,7 +318,7 @@ abstract interface class DecorationImagePainter {
   void dispose();
 }
 
-class _DecorationImagePainter implements DecorationImagePainter {
+class _DecorationImagePainter implements DecorationImagePainter, ImageResidencyPainter {
   _DecorationImagePainter._(this._details, this._onChanged) {
     assert(debugMaybeDispatchCreated('painting', '_DecorationImagePainter', this));
   }
@@ -327,6 +328,14 @@ class _DecorationImagePainter implements DecorationImagePainter {
 
   ImageStream? _imageStream;
   ImageInfo? _image;
+
+  @override
+  void collectResidencyImages(List<ui.Image> images) {
+    final ui.Image? image = _image?.image;
+    if (image != null) {
+      images.add(image);
+    }
+  }
 
   @override
   void paint(
@@ -847,7 +856,7 @@ class _BlendedDecorationImage implements DecorationImage {
   }
 }
 
-class _BlendedDecorationImagePainter implements DecorationImagePainter {
+class _BlendedDecorationImagePainter implements DecorationImagePainter, ImageResidencyPainter {
   _BlendedDecorationImagePainter._(this.a, this.b, this.t) {
     assert(debugMaybeDispatchCreated('painting', '_BlendedDecorationImagePainter', this));
   }
@@ -855,6 +864,16 @@ class _BlendedDecorationImagePainter implements DecorationImagePainter {
   final DecorationImagePainter? a;
   final DecorationImagePainter? b;
   final double t;
+
+  @override
+  void collectResidencyImages(List<ui.Image> images) {
+    if (a case final ImageResidencyPainter painter) {
+      painter.collectResidencyImages(images);
+    }
+    if (b case final ImageResidencyPainter painter) {
+      painter.collectResidencyImages(images);
+    }
+  }
 
   @override
   void paint(

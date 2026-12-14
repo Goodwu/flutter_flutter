@@ -16,6 +16,7 @@ import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 
+import '../painting/image_residency.dart';
 import 'box.dart';
 import 'debug.dart';
 import 'layer.dart';
@@ -447,6 +448,23 @@ abstract class RenderViewportBase<ParentDataClass extends ContainerParentDataMix
            },
        _paintOrder = paintOrder,
        _clipBehavior = clipBehavior;
+
+  void _commitStableLayoutCallbacks() {
+    if (!ImageResidencyBridge.instance.enabled) {
+      return;
+    }
+    final Set<VoidCallback>? callbacks = _viewportStableLayoutCallbacks[this];
+    if (callbacks == null || callbacks.isEmpty) {
+      return;
+    }
+    ImageResidencyBatch.run(() {
+      for (final VoidCallback callback in callbacks.toList()) {
+        if (callbacks.contains(callback)) {
+          callback();
+        }
+      }
+    });
+  }
 
   /// Report the semantics of this node, for example for accessibility purposes.
   ///
@@ -1733,6 +1751,7 @@ class RenderViewport extends RenderViewportBase<SliverPhysicalContainerParentDat
           math.min(0.0, _minScrollExtent + mainAxisExtent * anchor),
           math.max(0.0, _maxScrollExtent - mainAxisExtent * (1.0 - anchor)),
         )) {
+          _commitStableLayoutCallbacks();
           break;
         }
       }
@@ -2131,6 +2150,7 @@ class RenderShrinkWrappingViewport extends RenderViewportBase<SliverLogicalConta
       Axis.vertical => constraints.constrainDimensions(crossAxisExtent, effectiveExtent),
       Axis.horizontal => constraints.constrainDimensions(effectiveExtent, crossAxisExtent),
     };
+    _commitStableLayoutCallbacks();
   }
 
   double _attemptLayout(double mainAxisExtent, double crossAxisExtent, double correctedOffset) {
@@ -2258,4 +2278,26 @@ class RenderShrinkWrappingViewport extends RenderViewportBase<SliverLogicalConta
 
   @override
   String labelForChild(int index) => 'child $index';
+}
+
+final Expando<Set<VoidCallback>> _viewportStableLayoutCallbacks = Expando<Set<VoidCallback>>(
+  'RenderViewportBase.stableLayoutCallbacks',
+);
+
+/// Registers a list's residency update after every accepted viewport layout.
+@internal
+void addViewportStableLayoutCallback(
+  RenderViewportBase<ContainerParentDataMixin<RenderSliver>> viewport,
+  VoidCallback callback,
+) {
+  (_viewportStableLayoutCallbacks[viewport] ??= <VoidCallback>{}).add(callback);
+}
+
+/// Removes a list's residency callback when detached or destroyed.
+@internal
+void removeViewportStableLayoutCallback(
+  RenderViewportBase<ContainerParentDataMixin<RenderSliver>> viewport,
+  VoidCallback callback,
+) {
+  _viewportStableLayoutCallbacks[viewport]?.remove(callback);
 }

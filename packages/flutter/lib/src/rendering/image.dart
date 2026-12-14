@@ -7,8 +7,10 @@ import 'dart:ui' as ui show Image;
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 
+import '../painting/image_residency.dart';
 import 'box.dart';
 import 'object.dart';
+import 'sliver_multi_box_adaptor.dart';
 
 export 'package:flutter/painting.dart' show BoxFit, ImageRepeat;
 
@@ -26,6 +28,7 @@ class RenderImage extends RenderBox {
   /// resolving or if [matchTextDirection] is true.
   RenderImage({
     ui.Image? image,
+    ImageResidencyBinding? imageResidencyBinding,
     this.debugImageLabel,
     double? width,
     double? height,
@@ -43,6 +46,7 @@ class RenderImage extends RenderBox {
     bool isAntiAlias = false,
     FilterQuality filterQuality = FilterQuality.medium,
   }) : _image = image,
+       _imageResidencyBinding = imageResidencyBinding ?? ImageResidencyBinding.unscoped,
        _width = width,
        _height = height,
        _scale = scale,
@@ -58,6 +62,10 @@ class RenderImage extends RenderBox {
        _textDirection = textDirection,
        _isAntiAlias = isAntiAlias,
        _filterQuality = filterQuality {
+    if (ImageResidencyBridge.instance.enabled) {
+      _frameworkRenderImages[this] = true;
+    }
+    _updateResidency(image, attached: false);
     _updateColorFilter();
   }
 
@@ -92,12 +100,38 @@ class RenderImage extends RenderBox {
       return;
     }
     final bool sizeChanged = _image?.width != value?.width || _image?.height != value?.height;
+    _updateResidency(value, attached: attached);
     _image?.dispose();
     _image = value;
     markNeedsPaint();
     if (sizeChanged && (_width == null || _height == null)) {
       markNeedsLayout();
     }
+  }
+
+  ImageResidencyBinding _imageResidencyBinding;
+
+  ImageResidencyAttachment? _residency;
+
+  // Only the nearest render sliver can supply the item fact. Following render
+  // parents also handles images rendered elsewhere by an overlay portal.
+  ImageVisibility? _listItemVisibility() {
+    if (!ImageResidencyBridge.instance.enabled) {
+      return null;
+    }
+    return lookupSliverImageVisibility(this, _imageResidencyBinding);
+  }
+
+  void _updateResidency(ui.Image? value, {required bool attached}) {
+    if (_residency == null && (value == null || !ImageResidencyBridge.instance.enabled)) {
+      return;
+    }
+    (_residency ??= ImageResidencyAttachment()).update(
+      value,
+      _imageResidencyBinding,
+      attached: attached,
+      itemVisibility: attached ? _listItemVisibility() : null,
+    );
   }
 
   /// A string used to identify the source of the image.
@@ -407,6 +441,7 @@ class RenderImage extends RenderBox {
   @override
   void attach(covariant PipelineOwner owner) {
     super.attach(owner);
+    _updateResidency(_image, attached: true);
     _opacity?.addListener(markNeedsPaint);
   }
 
@@ -445,6 +480,7 @@ class RenderImage extends RenderBox {
 
   @override
   void dispose() {
+    _residency?.dispose();
     _image?.dispose();
     _image = null;
     super.dispose();
@@ -473,4 +509,36 @@ class RenderImage extends RenderBox {
     properties.add(DiagnosticsProperty<bool>('invertColors', invertColors));
     properties.add(EnumProperty<FilterQuality>('filterQuality', filterQuality));
   }
+}
+
+final Expando<bool> _frameworkRenderImages = Expando<bool>('RenderImage.residency');
+
+/// Updates the residency scope and dispatches [value] through the public
+/// [RenderImage.image] setter inside one residency batch so subclasses
+/// overriding `image` still receive every update without intermediate churn,
+/// and external `implements RenderImage` classes remain both compile-time and
+/// runtime compatible.
+@internal
+void updateRenderImageWithResidencyScope(
+  RenderImage renderObject,
+  ui.Image? value,
+  ImageResidencyBinding binding,
+) {
+  if (!ImageResidencyBridge.instance.enabled || _frameworkRenderImages[renderObject] != true) {
+    renderObject.image = value;
+    return;
+  }
+  ImageResidencyBatch.run(() {
+    final scopeChanged = renderObject._imageResidencyBinding != binding;
+    if (scopeChanged) {
+      renderObject._imageResidencyBinding = binding;
+    }
+    final ui.Image? previous = renderObject._image;
+    renderObject.image = value;
+    if (scopeChanged &&
+        identical(previous, renderObject._image) &&
+        (renderObject._residency != null || renderObject._image != null)) {
+      renderObject._updateResidency(renderObject._image, attached: renderObject.attached);
+    }
+  });
 }

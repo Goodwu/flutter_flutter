@@ -56,7 +56,7 @@ export 'src/rendering/flex.dart';
 // ignore_for_file: deprecated_export
 export 'src/rendering/flex_overflow_strategy.dart';
 export 'src/rendering/flow.dart';
-export 'src/rendering/image.dart';
+export 'src/rendering/image.dart' hide updateRenderImageWithResidencyScope;
 export 'src/rendering/image_filter_config.dart';
 export 'src/rendering/layer.dart';
 export 'src/rendering/layout_helper.dart';
@@ -67,7 +67,7 @@ export 'src/rendering/object.dart';
 export 'src/rendering/paragraph.dart';
 export 'src/rendering/performance_overlay.dart';
 export 'src/rendering/platform_view.dart';
-export 'src/rendering/proxy_box.dart';
+export 'src/rendering/proxy_box.dart' hide RenderImageResidencyDecoratedBox;
 export 'src/rendering/proxy_sliver.dart';
 export 'src/rendering/rotated_box.dart';
 export 'src/rendering/selection.dart';
@@ -79,7 +79,11 @@ export 'src/rendering/sliver_fixed_extent_list.dart';
 export 'src/rendering/sliver_grid.dart';
 export 'src/rendering/sliver_group.dart';
 export 'src/rendering/sliver_list.dart';
-export 'src/rendering/sliver_multi_box_adaptor.dart';
+export 'src/rendering/sliver_multi_box_adaptor.dart'
+    hide
+        lookupSliverImageVisibility,
+        setSliverImageVisibilityForChild,
+        sliverImageResidencyChildExtent;
 export 'src/rendering/sliver_padding.dart';
 export 'src/rendering/sliver_persistent_header.dart';
 export 'src/rendering/sliver_tree.dart';
@@ -89,6 +93,7 @@ export 'src/rendering/table_border.dart';
 export 'src/rendering/texture.dart';
 export 'src/rendering/tweens.dart';
 export 'src/rendering/view.dart';
-export 'src/rendering/viewport.dart';
+export 'src/rendering/viewport.dart'
+    hide addViewportStableLayoutCallback, removeViewportStableLayoutCallback;
 export 'src/rendering/viewport_offset.dart';
 export 'src/rendering/wrap.dart';

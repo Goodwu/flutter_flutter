@@ -38,6 +38,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../foundation/_features.dart';
+import '../painting/image_residency.dart';
 import '_accessibility_evaluations.dart';
 import '_window.dart';
 import 'app.dart';
@@ -650,6 +651,9 @@ mixin WidgetsBinding
     // [super.initInstances] is called, as it requires [ServicesBinding] to
     // properly setup the [defaultBinaryMessenger] instance.
     _buildOwner = BuildOwner();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.ohos) {
+      ImageResidencyBridge.ensureInitialized();
+    }
     buildOwner!.onBuildScheduled = _handleBuildScheduled;
     platformDispatcher.onLocaleChanged = handleLocaleChanged;
     SystemChannels.navigation.setMethodCallHandler(_handleNavigationInvocation);

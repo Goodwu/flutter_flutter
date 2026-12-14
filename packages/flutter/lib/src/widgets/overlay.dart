@@ -22,8 +22,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../painting/image_residency.dart';
 import 'basic.dart';
 import 'framework.dart';
+import 'image_residency_page.dart';
+import 'image_residency_scope.dart';
 import 'layout_builder.dart';
 import 'lookup_boundary.dart';
 import 'media_query.dart';
@@ -128,6 +131,12 @@ class OverlayEntry implements Listenable {
   /// To cause this builder to be called again, call [markNeedsBuild] on this
   /// overlay entry.
   final WidgetBuilder builder;
+
+  // Image residency fact. This follows the existing opaque-entry
+  // decision; it does not inspect images, layers, or drawing commands.
+  final ValueNotifier<bool>? _imageResidencyMayBeVisible = ImageResidencyBridge.instance.enabled
+      ? ValueNotifier<bool>(true)
+      : null;
 
   /// Whether this entry occludes the entire overlay.
   ///
@@ -260,6 +269,7 @@ class OverlayEntry implements Listenable {
   void _didUnmount() {
     assert(!mounted);
     if (_disposedByOwner) {
+      _imageResidencyMayBeVisible?.dispose();
       _overlayEntryStateNotifier?.dispose();
       _overlayEntryStateNotifier = null;
     }
@@ -291,6 +301,7 @@ class OverlayEntry implements Listenable {
       // If we're still mounted when disposed, then this will be disposed in
       // _didUnmount, to allow notifications to occur until the entry is
       // unmounted.
+      _imageResidencyMayBeVisible?.dispose();
       _overlayEntryStateNotifier?.dispose();
       _overlayEntryStateNotifier = null;
     }
@@ -424,15 +435,25 @@ class _OverlayEntryWidgetState extends State<_OverlayEntryWidget> {
 
   @override
   Widget build(BuildContext context) {
+    Widget marker(BuildContext context) => _RenderTheaterMarker(
+      theater: _theater,
+      overlayEntryWidgetState: this,
+      imageResidencyBinding: widget.entry._imageResidencyMayBeVisible == null
+          ? ImageResidencyBinding.unscoped
+          : ImageResidencyScope.of(context),
+      // Use a Builder so that the `widget.entry.builder` can have access to
+      // _RenderTheaterMarker.of
+      child: Builder(builder: widget.entry.builder),
+    );
+    final ValueNotifier<bool>? residencyVisibility = widget.entry._imageResidencyMayBeVisible;
     return TickerMode(
       enabled: widget.tickerEnabled,
-      child: _RenderTheaterMarker(
-        theater: _theater,
-        overlayEntryWidgetState: this,
-        // Use a Builder so that the `widget.entry.builder` can have access to
-        // _RenderTheaterMarker.of
-        child: Builder(builder: widget.entry.builder),
-      ),
+      child: residencyVisibility == null
+          ? marker(context)
+          : ImageResidencyPage(
+              visibility: residencyVisibility,
+              child: Builder(builder: marker),
+            ),
     );
   }
 
@@ -902,7 +923,12 @@ class OverlayState extends State<Overlay> with TickerProviderStateMixin {
     final children = <_OverlayEntryWidget>[];
     var onstage = true;
     var onstageCount = 0;
+    final bool trackResidency = ImageResidencyBridge.instance.enabled;
+    final List<(OverlayEntry, bool)>? entryOnstage = trackResidency
+        ? <(OverlayEntry, bool)>[]
+        : null;
     for (final OverlayEntry entry in _entries.reversed) {
+      entryOnstage?.add((entry, onstage));
       if (onstage) {
         onstageCount += 1;
         children.add(_OverlayEntryWidget(key: entry._key, overlayState: this, entry: entry));
@@ -919,6 +945,13 @@ class OverlayState extends State<Overlay> with TickerProviderStateMixin {
           ),
         );
       }
+    }
+    if (entryOnstage != null) {
+      ImageResidencyBatch.run(() {
+        for (final (OverlayEntry entry, bool entryVisible) in entryOnstage) {
+          entry._imageResidencyMayBeVisible?.value = entryVisible;
+        }
+      });
     }
     return _Theater(
       skipCount: children.length - onstageCount,
@@ -1978,6 +2011,7 @@ class OverlayPortal extends StatefulWidget {
 }
 
 class _OverlayPortalState extends State<OverlayPortal> {
+  late final bool _imageResidencyEnabled = ImageResidencyBridge.instance.enabled;
   int? _zOrderIndex;
   // The location of the overlay child within the overlay. This object will be
   // used as the slot of the overlay child widget.
@@ -1996,12 +2030,18 @@ class _OverlayPortalState extends State<OverlayPortal> {
         locationCache._theater == marker.theater;
   }
 
-  _OverlayEntryLocation _getLocation(int zOrderIndex, OverlayChildLocation overlayLocation) {
+  _OverlayEntryLocation _getLocation(
+    int zOrderIndex,
+    OverlayChildLocation overlayLocation, {
+    _RenderTheaterMarker? residencyMarker,
+  }) {
     final _OverlayEntryLocation? cachedLocation = _locationCache;
-    late final _RenderTheaterMarker marker = _RenderTheaterMarker.of(
-      context,
-      targetRootOverlay: overlayLocation == OverlayChildLocation.rootOverlay,
-    );
+    late final _RenderTheaterMarker marker =
+        residencyMarker ??
+        _RenderTheaterMarker.of(
+          context,
+          targetRootOverlay: overlayLocation == OverlayChildLocation.rootOverlay,
+        );
     final bool isCacheValid =
         cachedLocation != null &&
         (!_childModelMayHaveChanged || _isTheSameLocation(cachedLocation, marker));
@@ -2106,22 +2146,37 @@ class _OverlayPortalState extends State<OverlayPortal> {
         child: Semantics(traversalParentIdentifier: this, child: widget.child),
       );
     }
-
-    final _OverlayEntryLocation overlayLocation = _getLocation(zOrderIndex, widget.overlayLocation);
+    final _RenderTheaterMarker? marker = _imageResidencyEnabled
+        ? _RenderTheaterMarker.of(
+            context,
+            targetRootOverlay: widget.overlayLocation == OverlayChildLocation.rootOverlay,
+          )
+        : null;
+    final _OverlayEntryLocation overlayLocation = _getLocation(
+      zOrderIndex,
+      widget.overlayLocation,
+      residencyMarker: marker,
+    );
     final MediaQueryData overlayData = MediaQuery.of(overlayLocation._childModel.context);
     final MediaQueryData data = MediaQuery.of(context).copyWith(
       padding: overlayData.padding,
       viewInsets: overlayData.viewInsets,
       viewPadding: overlayData.viewPadding,
     );
+    final Widget overlayChild = MediaQuery(
+      data: data,
+      child: Builder(builder: widget.overlayChildBuilder),
+    );
     return _OverlayPortal(
       overlayLocation: overlayLocation,
       overlayChild: _DeferredLayout(
         childIdentifier: this,
-        child: MediaQuery(
-          data: data,
-          child: Builder(builder: widget.overlayChildBuilder),
-        ),
+        // A portal is painted with its destination entry. Its widget ancestors
+        // can include a hidden tab or a covered inner route that does not hide
+        // that destination. Inherit only the destination's residency facts.
+        child: marker == null
+            ? overlayChild
+            : ImageResidencyScope(binding: marker.imageResidencyBinding, child: overlayChild),
       ),
       child: Semantics(traversalParentIdentifier: this, child: widget.child),
     );
@@ -2279,16 +2334,19 @@ class _RenderTheaterMarker extends InheritedWidget {
   const _RenderTheaterMarker({
     required this.theater,
     required this.overlayEntryWidgetState,
+    required this.imageResidencyBinding,
     required super.child,
   });
 
   final _RenderTheater theater;
   final _OverlayEntryWidgetState overlayEntryWidgetState;
+  final ImageResidencyBinding imageResidencyBinding;
 
   @override
   bool updateShouldNotify(_RenderTheaterMarker oldWidget) {
     return oldWidget.theater != theater ||
-        oldWidget.overlayEntryWidgetState != overlayEntryWidgetState;
+        oldWidget.overlayEntryWidgetState != overlayEntryWidgetState ||
+        oldWidget.imageResidencyBinding != imageResidencyBinding;
   }
 
   static _RenderTheaterMarker of(BuildContext context, {bool targetRootOverlay = false}) {

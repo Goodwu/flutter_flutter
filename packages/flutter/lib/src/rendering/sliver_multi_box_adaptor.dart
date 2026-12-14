@@ -11,6 +11,7 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math_64.dart';
 
+import '../painting/image_residency.dart';
 import 'box.dart';
 import 'object.dart';
 import 'sliver.dart';
@@ -804,4 +805,47 @@ abstract class RenderSliverMultiBoxAdaptor extends RenderSliver
     }
     return children;
   }
+}
+
+final Expando<ImageVisibility? Function(RenderBox child, Object? scrollScope)>
+_sliverImageVisibilityForChild =
+    Expando<ImageVisibility? Function(RenderBox child, Object? scrollScope)>(
+      'RenderSliverMultiBoxAdaptor.imageVisibilityForChild',
+    );
+
+/// Looks up the nearest [RenderSliverMultiBoxAdaptor] item visibility for
+/// [start] under [binding].
+@internal
+ImageVisibility? lookupSliverImageVisibility(RenderObject start, ImageResidencyBinding binding) {
+  if (!binding.isScoped) {
+    return null;
+  }
+  var child = start;
+  for (RenderObject? ancestor = start.parent; ancestor != null; ancestor = ancestor.parent) {
+    if (ancestor is RenderSliverMultiBoxAdaptor && child is RenderBox) {
+      return _sliverImageVisibilityForChild[ancestor]?.call(child, binding.scrollScope);
+    }
+    child = ancestor;
+  }
+  return null;
+}
+
+/// Registers or clears the internal child-visibility lookup on [sliver].
+@internal
+void setSliverImageVisibilityForChild(
+  RenderSliverMultiBoxAdaptor sliver,
+  ImageVisibility? Function(RenderBox child, Object? scrollScope)? value,
+) {
+  _sliverImageVisibilityForChild[sliver] = value;
+}
+
+/// Returns one child's main-axis extent for the image residency list adapter.
+@internal
+double sliverImageResidencyChildExtent(RenderSliverMultiBoxAdaptor sliver, RenderBox child) {
+  if (child.constraints.isTight) {
+    return sliver.constraints.axis == Axis.vertical
+        ? child.constraints.maxHeight
+        : child.constraints.maxWidth;
+  }
+  return sliver.paintExtentOf(child);
 }
