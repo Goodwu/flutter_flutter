@@ -12,13 +12,13 @@
  * A message encoding/decoding mechanism.
  * @template T - The type of message being encoded/decoded
  */
-export default interface MessageCodec<T> {
+export default interface MessageCodec<T, Encoded extends ArrayBuffer | null = ArrayBuffer> {
   /**
    * Encodes the specified message into binary.
    * @param message - The message to encode
    * @returns The encoded message as an ArrayBuffer
    */
-  encodeMessage(message: T): ArrayBuffer;
+  encodeMessage(message: T): Encoded;
 
   /**
    * Decodes the specified message from binary.

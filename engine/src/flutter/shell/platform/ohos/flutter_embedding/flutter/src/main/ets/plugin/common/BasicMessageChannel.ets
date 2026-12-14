@@ -35,7 +35,7 @@ export default class BasicMessageChannel<T> {
   public static CHANNEL_BUFFERS_CHANNEL = "dev.flutter/channel-buffers";
   private messenger: BinaryMessenger;
   private name: string;
-  private codec: MessageCodec<T>;
+  private codec: MessageCodec<T, ArrayBuffer | null>;
 
   /**
    * Constructs a new BasicMessageChannel instance.
@@ -43,7 +43,7 @@ export default class BasicMessageChannel<T> {
    * @param name - The channel name
    * @param codec - The MessageCodec to use for encoding/decoding messages
    */
-  constructor(messenger: BinaryMessenger, name: string, codec: MessageCodec<T>) {
+  constructor(messenger: BinaryMessenger, name: string, codec: MessageCodec<T, ArrayBuffer | null>) {
     this.messenger = messenger
     this.name = name
     this.codec = codec
@@ -134,14 +134,14 @@ export interface MessageHandler<T> {
  */
 class IncomingReplyHandler<T> implements BinaryReply {
   private callback: (reply: T) => void;
-  private codec: MessageCodec<T>
+  private codec: MessageCodec<T, ArrayBuffer | null>
 
   /**
    * Constructs a new IncomingReplyHandler instance.
    * @param callback - The callback to invoke with the decoded reply
    * @param codec - The MessageCodec to use for decoding
    */
-  constructor(callback: (reply: T) => void, codec: MessageCodec<T>) {
+  constructor(callback: (reply: T) => void, codec: MessageCodec<T, ArrayBuffer | null>) {
     this.callback = callback
     this.codec = codec
   }
@@ -165,14 +165,14 @@ class IncomingReplyHandler<T> implements BinaryReply {
  */
 class IncomingMessageHandler<T> implements BinaryMessageHandler {
   private handler: MessageHandler<T>
-  private codec: MessageCodec<T>
+  private codec: MessageCodec<T, ArrayBuffer | null>
 
   /**
    * Constructs a new IncomingMessageHandler instance.
    * @param handler - The MessageHandler to delegate to
    * @param codec - The MessageCodec to use for encoding/decoding
    */
-  constructor(handler: MessageHandler<T>, codec: MessageCodec<T>) {
+  constructor(handler: MessageHandler<T>, codec: MessageCodec<T, ArrayBuffer | null>) {
     this.handler = handler;
     this.codec = codec
   }

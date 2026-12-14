@@ -12,11 +12,20 @@ import { lang } from '@kit.ArkTS';
 type ISendable = lang.ISendable;
 
 /**
+ * Keep wire nullability in the method return type. ArkTS
+ * requires generic arguments of sendable types to be sendable themselves.
+ */
+export interface SendableChannelCodec<T> extends ISendable {
+  encodeMessage(message: T): ArrayBuffer | null;
+  decodeMessage(message: ArrayBuffer | null): T;
+}
+
+/**
  * Interface for sendable message codecs that can be used in background threads.
  * This interface extends ISendable to allow codecs to be passed across thread boundaries.
  * @template T - The type of message being encoded/decoded
  */
-export default interface SendableMessageCodec<T> extends ISendable {
+export default interface SendableMessageCodec<T> extends SendableChannelCodec<T> {
   /**
    * Encodes the specified message into binary.
    * @param message - The message to encode

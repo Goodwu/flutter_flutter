@@ -400,7 +400,9 @@ class SerialTaskQueueWithWorker implements SerialTaskQueue {
       Log.e(TAG, "Oops! Failed to execute task in worker thread: ", err.message);
     }
 
-    SerialTaskQueueWithWorker.workerInstance!.postMessageWithSharedSendable(taskState, [taskState.message]);
+    // A null message has no transferable backing buffer.
+    const transfers: ArrayBuffer[] = taskState.message == null ? [] : [taskState.message];
+    SerialTaskQueueWithWorker.workerInstance!.postMessageWithSharedSendable(taskState, transfers);
   }
 }
 

@@ -14,6 +14,7 @@
 #include <rawfile/raw_file.h>
 #include <rawfile/raw_file_manager.h>
 #include <cinttypes>
+#include <limits>
 #include <string>
 
 #include <arkui/native_node_napi.h>
@@ -48,6 +49,63 @@
 namespace flutter {
 
 namespace {
+// Positions in the raw ArkTS handlePlatformMessage callback.
+enum PlatformMessageCallbackIndex : size_t {
+  kChannelIndex,
+  kMessageIndex,
+  kResponseIdIndex,
+  kMessageDataIndex,
+  kPlatformMessageArgumentCount,
+};
+
+// The N-API backing address of a valid empty ArrayBuffer can
+// be null. Only its type and declared byte range distinguish a binary payload.
+bool ReadPlatformMessageBytes(napi_env env,
+                              napi_value buffer,
+                              napi_value position_value,
+                              void** bytes,
+                              int64_t* position) {
+  size_t length = 0;
+  if (fml::napi::GetArrayBuffer(env, buffer, bytes, &length) !=
+          fml::napi::kSuccess ||
+      napi_get_value_int64(env, position_value, position) != napi_ok ||
+      *position < 0 || static_cast<uint64_t>(*position) > length) {
+    return false;
+  }
+  if (*bytes == nullptr) {
+    // Give MallocMapping::Copy a valid source for this empty range.
+    static uint8_t empty_byte = 0;
+    *bytes = &empty_byte;
+  }
+  return true;
+}
+
+// Preserve the same wire representation for a message and a reply.
+napi_status CreatePlatformMessagePayload(napi_env env,
+                                         const fml::Mapping* data,
+                                         napi_value* result) {
+  if (!data) {
+    // Expose absent data to raw callbacks as JS undefined.
+    return napi_get_undefined(env, result);
+  }
+  if (data->GetSize() == 0) {
+    void* unused = nullptr;
+    return napi_create_arraybuffer(env, 0, &unused, result);
+  }
+  *result = fml::napi::CreateArrayBuffer(
+      env, const_cast<uint8_t*>(data->GetMapping()), data->GetSize());
+  return *result ? napi_ok : napi_generic_failure;
+}
+
+napi_status CreatePlatformMessageText(napi_env env,
+                                      fml::MallocMapping data,
+                                      napi_value* result) {
+  const char* text = data.GetSize() == 0
+                         ? ""
+                         : reinterpret_cast<const char*>(data.GetMapping());
+  return napi_create_string_utf8(env, text, data.GetSize(), result);
+}
+
 struct InspectorNodeBinding {
   napi_env env;
   int64_t shell_holder;
@@ -191,7 +249,6 @@ napi_value PlatformViewOHOSNapi::nativeDispatchPlatformMessage(
   int64_t shell_holder, responseId, position;
   std::string channel;
   void* message = nullptr;
-  size_t message_lenth = 0;
 
   int32_t status;
 
@@ -223,20 +280,10 @@ napi_value PlatformViewOHOSNapi::nativeDispatchPlatformMessage(
   }
   FML_DLOG(INFO) << "nativeDispatchEmptyPlatformMessage channel:" << channel;
 
-  if (0 != (status = fml::napi::GetArrayBuffer(env, napiMessage, &message,
-                                               &message_lenth))) {
-    FML_DLOG(ERROR) << "nativeDispatchPlatformMessage napi get message error:"
-                    << status;
-    return nullptr;
-  }
-  if (message == nullptr) {
-    FML_LOG(ERROR)
-        << "nativeInvokePlatformMessageResponseCallback message null";
-    return nullptr;
-  }
-  ret = napi_get_value_int64(env, napiPos, &position);
-  if (ret != napi_ok) {
-    LOGE("nativeDispatchPlatformMessage napi get position error");
+  if (!ReadPlatformMessageBytes(env, napiMessage, napiPos, &message,
+                                &position) ||
+      position > std::numeric_limits<int>::max()) {
+    FML_LOG(ERROR) << "Invalid platform message byte range";
     return nullptr;
   }
   ret = napi_get_value_int64(env, napiResponseId, &responseId);
@@ -303,44 +350,40 @@ napi_value PlatformViewOHOSNapi::nativeInvokePlatformMessageResponseCallback(
     napi_callback_info info) {
   FML_DLOG(INFO) << "nativeInvokePlatformMessageResponseCallback";
   napi_status ret;
-  size_t argc = 4;
-  napi_value args[4] = {nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  enum ResponseArgument : size_t {
+    kShellHolder,
+    kResponseId,
+    kBuffer,
+    kPosition,
+    kCount
+  };
+  size_t argc = kCount;
+  napi_value args[kCount] = {};
+  ret = napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (ret != napi_ok || argc != kCount) {
+    FML_LOG(ERROR) << "nativeInvokePlatformMessageResponseCallback: status="
+                   << ret << ", argc=" << argc << ", expected=" << kCount;
+    return nullptr;
+  }
   int64_t shell_holder, responseId, position;
   void* message = nullptr;
-  size_t message_lenth = 0;
-  ret = napi_get_value_int64(env, args[0], &shell_holder);
+  ret = napi_get_value_int64(env, args[kShellHolder], &shell_holder);
   if (ret != napi_ok) {
     LOGE(" napi get shell_holdererror");
     return nullptr;
   }
-  ret = napi_get_value_int64(env, args[1], &responseId);
+  ret = napi_get_value_int64(env, args[kResponseId], &responseId);
   if (ret != napi_ok) {
     LOGE(" napi get responseId error");
     return nullptr;
   }
-  int32_t result =
-      fml::napi::GetArrayBuffer(env, args[2], &message, &message_lenth);
-  if (result != 0) {
-    FML_DLOG(ERROR)
-        << "nativeInvokePlatformMessageResponseCallback GetArrayBuffer error "
-        << result;
-  }
-  if (message == nullptr) {
-    FML_LOG(ERROR)
-        << "nativeInvokePlatformMessageResponseCallback message null";
+  if (!ReadPlatformMessageBytes(env, args[kBuffer], args[kPosition], &message,
+                                &position)) {
+    FML_LOG(ERROR) << "Invalid platform message response byte range";
     return nullptr;
   }
-  ret = napi_get_value_int64(env, args[3], &position);
-  if (ret != napi_ok) {
-    LOGE("nativeInvokePlatformMessageResponseCallback napi get position error");
-    return nullptr;
-  }
-
-  uint8_t* response_data = static_cast<uint8_t*>(message);
-  FML_DCHECK(response_data != nullptr);
   auto mapping = std::make_unique<fml::MallocMapping>(
-      fml::MallocMapping::Copy(response_data, response_data + position));
+      fml::MallocMapping::Copy(message, static_cast<size_t>(position)));
   FML_DLOG(INFO) << "InvokePlatformMessageResponseCallback";
   OHOS_SHELL_HOLDER->GetPlatformMessageHandler()
       ->InvokePlatformMessageResponseCallback(responseId, std::move(mapping));
@@ -381,11 +424,11 @@ void PlatformViewOHOSNapi::FlutterViewHandlePlatformMessageResponse(
     return;
   }
 
-  if (data == nullptr) {
-    callbackParam[1] = NULL;
-  } else {
-    callbackParam[1] = fml::napi::CreateArrayBuffer(
-        env_, (void*)data->GetMapping(), data->GetSize());
+  if (CreatePlatformMessagePayload(env_, data.get(), &callbackParam[1]) !=
+      napi_ok) {
+    FML_LOG(ERROR) << "Failed to create platform message response payload";
+    napi_close_handle_scope(env_, scope);
+    return;
   }
 
   status = fml::napi::InvokeJsMethod(
@@ -403,49 +446,48 @@ void PlatformViewOHOSNapi::FlutterViewHandlePlatformMessage(
                  << message->channel().c_str();
   napi_handle_scope scope;
   napi_open_handle_scope(env_, &scope);
-  napi_value callbackParam[4];
-  napi_status status;
-
-  status = napi_create_string_utf8(env_, message->channel().c_str(),
-                                   message->channel().size(), callbackParam);
+  napi_value callbackParam[kPlatformMessageArgumentCount] = {};
+  napi_status status = napi_create_string_utf8(env_, message->channel().c_str(),
+                                               message->channel().size(),
+                                               &callbackParam[kChannelIndex]);
   if (status != napi_ok) {
     FML_DLOG(ERROR) << "napi_create_string_utf8 err " << status;
     napi_close_handle_scope(env_, scope);
     return;
   }
 
-  callbackParam[1] = fml::napi::CreateArrayBuffer(
-      env_, (void*)message->data().GetMapping(), message->data().GetSize());
+  status = CreatePlatformMessagePayload(
+      env_, message->hasData() ? &message->data() : nullptr,
+      &callbackParam[kMessageIndex]);
+  if (status != napi_ok) {
+    FML_LOG(ERROR) << "Failed to create platform message payload: " << status;
+    napi_close_handle_scope(env_, scope);
+    return;
+  }
 
-  status = napi_create_int64(env_, reponse_id, &callbackParam[2]);
+  status =
+      napi_create_int64(env_, reponse_id, &callbackParam[kResponseIdIndex]);
   if (status != napi_ok) {
     FML_DLOG(ERROR) << "napi_create_int64 err " << status;
     napi_close_handle_scope(env_, scope);
     return;
   }
   if (message->hasData()) {
-    fml::MallocMapping mapping = message->releaseData();
-    size_t dataSize = mapping.GetSize();
-    char* mapData = (char*)mapping.Release();
-    status =
-        napi_create_string_utf8(env_, mapData, dataSize, &callbackParam[3]);
+    status = CreatePlatformMessageText(env_, message->releaseData(),
+                                       &callbackParam[kMessageDataIndex]);
     if (status != napi_ok) {
       FML_DLOG(ERROR) << "napi_create_string_utf8 err " << status;
-      if (mapData) {
-        free(mapData);
-      }
       napi_close_handle_scope(env_, scope);
       return;
     }
-    if (mapData) {
-      free(mapData);
-    }
   } else {
-    callbackParam[3] = nullptr;
+    // Both absent arguments use the same JS undefined handle.
+    callbackParam[kMessageDataIndex] = callbackParam[kMessageIndex];
   }
 
-  status = fml::napi::InvokeJsMethod(env_, ref_napi_obj_,
-                                     "handlePlatformMessage", 4, callbackParam);
+  status =
+      fml::napi::InvokeJsMethod(env_, ref_napi_obj_, "handlePlatformMessage",
+                                kPlatformMessageArgumentCount, callbackParam);
   if (status != napi_ok) {
     FML_DLOG(ERROR) << "InvokeJsMethod fail ";
   }

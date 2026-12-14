@@ -127,7 +127,9 @@ export interface BinaryMessageHandler {
    * Any uncaught exception thrown by this method will be caught by the messenger
    * implementation and logged, and a null reply message will be sent back to Flutter.
    *
-   * @param message - The message {@link ArrayBuffer} payload, possibly null
+   * @param message - OHOS passes `undefined` for an absent Dart payload and an
+   *     {@link ArrayBuffer} with byteLength 0 for a present, empty payload.
+   *     Check for absence before reading byteLength in a raw handler.
    * @param reply - A {@link BinaryReply} used for submitting a reply back to Flutter
    */
   onMessage(message: ArrayBuffer, reply: BinaryReply): void;
@@ -174,7 +176,7 @@ export interface BinaryMessenger {
    * @param callback - A {@link BinaryReply} callback invoked when the Flutter application responds to
    *     the message, possibly null
    */
-  send(channel: String, message: ArrayBuffer, callback?: BinaryReply | null): void;
+  send(channel: String, message: ArrayBuffer | null, callback?: BinaryReply | null): void;
 
   /**
    * Registers a handler to be invoked when the Flutter application sends a message to its host

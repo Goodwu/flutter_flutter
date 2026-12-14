@@ -8,7 +8,7 @@
 *
 */
 
-import SendableMessageCodec from './SendableMessageCodec';
+import SendableMessageCodec, { SendableChannelCodec } from './SendableMessageCodec';
 
 /**
  * A {@link SendableMessageCodec} using unencoded binary messages, represented as {@link ArrayBuffer}s.
@@ -38,6 +38,14 @@ export default class SendableBinaryCodec implements SendableMessageCodec<ArrayBu
   }
 
   /**
+   * Preserves null on the wire while retaining this codec's copy policy for
+   * present buffers. The existing decoder maps absent data to an empty buffer.
+   */
+  asNullable(): NullableSendableBinaryCodec {
+    return new NullableSendableBinaryCodec(this);
+  }
+
+  /**
    * Encodes a binary message (no-op for binary codec).
    * @param message - The ArrayBuffer message to encode
    * @returns The same ArrayBuffer
@@ -59,5 +67,23 @@ export default class SendableBinaryCodec implements SendableMessageCodec<ArrayBu
     } else {
       return message.slice(0, message.byteLength);
     }
+  }
+}
+
+// Distinguish absence from a zero-byte payload only on opt-in.
+@Sendable
+class NullableSendableBinaryCodec implements SendableChannelCodec<ArrayBuffer | null> {
+  private readonly codec: SendableBinaryCodec;
+
+  constructor(codec: SendableBinaryCodec) {
+    this.codec = codec;
+  }
+
+  encodeMessage(message: ArrayBuffer | null): ArrayBuffer | null {
+    return message == null ? null : this.codec.encodeMessage(message);
+  }
+
+  decodeMessage(message: ArrayBuffer | null): ArrayBuffer | null {
+    return message == null ? null : this.codec.decodeMessage(message);
   }
 }
