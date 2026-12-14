@@ -78,6 +78,11 @@ std::unique_ptr<RuntimeController> RuntimeController::Spawn(
       context_.enable_impeller,
       context_.enable_flutter_gpu,
   };
+#if defined(FML_OS_OHOS)
+  // A new Engine inherits the raw policy, not the parent's Dart opt-out.
+  spawned_context.image_pin_policy->SetStartupAllowed(
+      context_.image_pin_policy->StartupAllowed());
+#endif
   auto result =
       std::make_unique<RuntimeController>(p_client,                      //
                                           vm_,                           //
@@ -637,14 +642,14 @@ RuntimeController::DartHeapUsage RuntimeController::GetDartHeapUsage() const {
     FML_LOG(WARNING) << "GetDartHeapUsage: root_isolate is invalid";
     return usage;
   }
-  
+
   auto isolate_scope = tonic::DartIsolateScope(isolate->isolate());
   Dart_IsolateGroup isolate_group = Dart_CurrentIsolateGroup();
   if (!isolate_group) {
     FML_LOG(WARNING) << "GetDartHeapUsage: isolate_group is nullptr";
     return usage;
   }
-  
+
   usage.old_used = Dart_IsolateGroupHeapOldUsedMetric(isolate_group);
   usage.old_capacity = Dart_IsolateGroupHeapOldCapacityMetric(isolate_group);
   usage.new_used = Dart_IsolateGroupHeapNewUsedMetric(isolate_group);

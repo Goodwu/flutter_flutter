@@ -1005,6 +1005,12 @@ class Engine final : public RuntimeDelegate, PointerDataDispatcher::Delegate {
   //--------------------------------------------------------------------------
   /// @brief      Accessor for the RuntimeController.
   ///
+#if defined(FML_OS_OHOS)
+  const std::shared_ptr<ImagePinPolicy>& GetImagePinPolicy() const {
+    return runtime_controller_->GetImagePinPolicy();
+  }
+#endif
+
   const RuntimeController* GetRuntimeController() const {
     return runtime_controller_.get();
   }

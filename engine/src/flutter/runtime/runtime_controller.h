@@ -455,6 +455,13 @@ class RuntimeController : public PlatformConfigurationClient,
   ///
   virtual bool IsRootIsolateRunning() const;
 
+#if defined(FML_OS_OHOS)
+  // UI-runner startup only, before launching the root isolate.
+  const std::shared_ptr<ImagePinPolicy>& GetImagePinPolicy() const {
+    return context_.image_pin_policy;
+  }
+#endif
+
   //----------------------------------------------------------------------------
   /// @brief      Dispatch the specified platform message to running root
   ///             isolate.

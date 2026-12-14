@@ -66,6 +66,18 @@ class OHOSShellHolder {
               const std::string& libraryUrl,
               const std::vector<std::string>& entrypoint_args);
 
+  // Snapshot of safe handles for lock-free NAPI residency entrypoints.
+  struct ImageResidencyHostHandle {
+    std::shared_ptr<ImagePinPolicy> policy;
+    fml::RefPtr<fml::TaskRunner> ui_runner;
+    fml::TaskRunnerAffineWeakPtr<Engine> engine;
+    fml::RefPtr<fml::TaskRunner> raster_runner;
+    fml::TaskRunnerAffineWeakPtr<Rasterizer> rasterizer;
+  };
+
+  // Accessed only on the platform runner after the Shell is set up.
+  ImageResidencyHostHandle GetImageResidencyHostHandle() const;
+
   std::unique_ptr<OHOSShellHolder> Spawn(
       std::shared_ptr<PlatformViewOHOSNapi> napi_facade,
       const std::string& entrypoint,
@@ -131,10 +143,10 @@ class OHOSShellHolder {
       1536LL * 1024 * 1024;  // 1.5GB
   static constexpr int kMemoryMonitorIntervalSeconds = 10;
 
-  // Sets worker thread priorities and registers the OHOS hardware image
-  // decoder on the given shell. Called for both the primary shell and spawned
-  // shells so they share the same image decoding behavior.
-  static void ConfigureShell(Shell* shell);
+  // Sets worker thread priorities and optionally registers the OHOS hardware
+  // image decoder on the given shell. Called for both the primary shell and
+  // spawned shells so they share the same image decoding behavior.
+  static void ConfigureShell(Shell* shell, bool register_decoder = true);
 
   std::optional<RunConfiguration> BuildRunConfiguration(
       const std::string& entrypoint,

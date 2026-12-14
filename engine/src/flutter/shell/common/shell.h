@@ -422,6 +422,11 @@ class Shell final : public PlatformView::Delegate,
   /// @see        `CreateCompatibleGenerator`
   void RegisterImageDecoder(ImageGeneratorFactory factory, int32_t priority);
 
+#if defined(FML_OS_OHOS)
+  // The platform runner can access the Engine's thread-safe residency policy.
+  const std::shared_ptr<ImagePinPolicy>& GetImagePinPolicyForPlatform() const;
+#endif
+
   // |Engine::Delegate|
   const std::shared_ptr<PlatformMessageHandler>& GetPlatformMessageHandler()
       const override;
@@ -723,6 +728,13 @@ class Shell final : public PlatformView::Delegate,
   // |Rasterizer::Delegate|
   void OnFrameRasterized(const FrameTiming&) override;
 
+#if defined(FML_OS_OHOS)
+  // |Rasterizer::Delegate|
+  void OnRasterizerImageResidencyReady() override;
+  bool IsImageResidencyEnabled() const override;
+  bool IsImageResidencyViewHostVisible(int64_t view_id) const override;
+#endif
+
   // |Rasterizer::Delegate|
   fml::Milliseconds GetFrameBudget() override;
 
@@ -818,6 +830,9 @@ class Shell final : public PlatformView::Delegate,
   // For accessing the Shell via the raster thread, necessary for various
   // rasterizer callbacks.
   std::unique_ptr<fml::TaskRunnerAffineWeakPtrFactory<Shell>> weak_factory_gpu_;
+#if defined(FML_OS_OHOS)
+  std::shared_ptr<ImagePinPolicy> image_pin_policy_;
+#endif
 
   fml::WeakPtrFactory<Shell> weak_factory_;
   friend class testing::ShellTest;

@@ -20,6 +20,7 @@
 #include "flutter/impeller/display_list/aiks_context.h"
 #include "flutter/impeller/geometry/path_source.h"  // PathTransformer
 #include "flutter/impeller/geometry/round_superellipse.h"  // RoundSuperellipsePathSource
+#include "flutter/impeller/renderer/image_residency_render_scope.h"
 #include "flutter/impeller/typographer/backends/skia/typographer_context_skia.h"
 
 namespace flutter {
@@ -446,6 +447,7 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
       need_clear ? EnsureOverlaySurface(context, &overlay_surface_created)
                  : nullptr;
   if (overlay_surface == nullptr && !overlay_layers.empty()) {
+    impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
     // Background holes were punched above, so the Flutter content that
     // belongs above the platform view(s) is silently lost until the overlay
     // surface arrives. That is the norm for a frame or two after the overlay
@@ -523,10 +525,16 @@ void OHOSExternalViewEmbedder::SubmitFlutterView(
     // XComponent is still on the tree is lost with that XComponent:
     // the mark stays, so that the fresh window schedules the frame that draws
     // it again.
-    overlay_content_pending_.store(!overlay_frame_taken ||
-                                   overlay_xcomponent_return_.load());
+    const bool overlay_pending =
+        !overlay_frame_taken || overlay_xcomponent_return_.load();
+    overlay_content_pending_.store(overlay_pending);
+    if (overlay_pending) {
+      impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+    }
   } else if (overlay_layers.empty()) {
     overlay_content_pending_.store(false);
+  } else if (!overlay_frame_taken) {
+    impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
   }
 
   // Always submit, even for passes that were not painted: the Vulkan

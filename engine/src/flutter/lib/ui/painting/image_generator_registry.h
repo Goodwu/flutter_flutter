@@ -58,6 +58,11 @@ class ImageGeneratorRegistry {
   std::shared_ptr<ImageGenerator> CreateCompatibleGenerator(
       const sk_sp<SkData>& buffer);
 
+  // Copies registered factories before a spawned Engine starts its isolate.
+  // Captured startup options are copied with the factories. Later registration
+  // in either Engine does not change the other Engine's factory order.
+  void InheritFactories(const ImageGeneratorRegistry& parent);
+
   fml::TaskRunnerAffineWeakPtr<ImageGeneratorRegistry> GetWeakPtr() const;
 
  private:
@@ -84,7 +89,7 @@ class ImageGeneratorRegistry {
 
   using FactorySet = std::set<PrioritizedFactory, Compare>;
   FactorySet image_generator_factories_;
-  size_t nonce_;
+  size_t nonce_ = 0;
   fml::TaskRunnerAffineWeakPtrFactory<ImageGeneratorRegistry> weak_factory_;
 };
 

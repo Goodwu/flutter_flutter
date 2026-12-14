@@ -1394,6 +1394,11 @@ void DartIsolate::OnShutdownCallback() {
   if (state != nullptr) {
     state->SetIsShuttingDown();
   }
+#if defined(FML_OS_OHOS)
+  // The C++ isolate may outlive its VM isolate. End residency membership now,
+  // not at the later UIDartState destructor; queued Dart replies see shutdown.
+  image_pin_registry().Close();
+#endif  // FML_OS_OHOS
 
   {
     tonic::DartApiScope api_scope;

@@ -13,6 +13,10 @@
 #include "flutter/common/settings.h"
 #include "flutter/common/task_runners.h"
 #include "flutter/fml/build_config.h"
+#if defined(FML_OS_OHOS)
+#include "flutter/display_list/image/image_pin_policy.h"
+#include "flutter/display_list/image/image_pin_registry.h"
+#endif  // FML_OS_OHOS
 #include "flutter/fml/memory/weak_ptr.h"
 #include "flutter/fml/synchronization/waitable_event.h"
 #include "flutter/lib/ui/io_manager.h"
@@ -66,6 +70,13 @@ class UIDartState : public tonic::DartState {
     /// may be used by the isolate to scheduled asynchronous texture uploads or
     /// post tasks to the platform task runner.
     const TaskRunners task_runners;
+
+#if defined(FML_OS_OHOS)
+    // Shared by child isolate contexts; the first startup configuration freezes
+    // it.
+    std::shared_ptr<ImagePinPolicy> image_pin_policy =
+        std::make_shared<ImagePinPolicy>();
+#endif  // FML_OS_OHOS
 
     /// The snapshot delegate used by the
     /// isolate to gather raster snapshots
@@ -186,6 +197,22 @@ class UIDartState : public tonic::DartState {
   /// The runtime stage to use for fragment shaders.
   impeller::RuntimeStageBackend GetRuntimeStageBackend() const;
 
+#if defined(FML_OS_OHOS)
+  ImagePinRegistry& image_pin_registry() { return image_pin_registry_; }
+
+  bool ConfigureImageResidency(bool enabled) {
+    return context_.image_pin_policy->Configure(enabled);
+  }
+
+  bool IsImageResidencyEnabled() const {
+    return context_.image_pin_policy->IsEnabled();
+  }
+
+  const std::shared_ptr<ImagePinPolicy>& GetImagePinPolicy() const {
+    return context_.image_pin_policy;
+  }
+#endif  // FML_OS_OHOS
+
   virtual Dart_Isolate CreatePlatformIsolate(Dart_Handle entry_point,
                                              char** error);
 
@@ -223,6 +250,10 @@ class UIDartState : public tonic::DartState {
   LogMessageCallback log_message_callback_;
   const std::shared_ptr<IsolateNameServer> isolate_name_server_;
   UIDartState::Context context_;
+#if defined(FML_OS_OHOS)
+  ImagePinRegistry image_pin_registry_{
+      is_root_isolate_ ? context_.image_pin_policy : nullptr};
+#endif  // FML_OS_OHOS
 
   void AddOrRemoveTaskObserver(bool add);
 };

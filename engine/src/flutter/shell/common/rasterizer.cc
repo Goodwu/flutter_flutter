@@ -20,6 +20,11 @@
 #include "fml/closure.h"
 #include "fml/make_copyable.h"
 #include "fml/synchronization/waitable_event.h"
+#if defined(FML_OS_OHOS)
+#include "flutter/fml/trace_event.h"
+#include "impeller/display_list/aiks_context.h"
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 #include "impeller/renderer/context.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkData.h"
@@ -73,7 +78,11 @@ Rasterizer::Rasterizer(Delegate& delegate,
   FML_DCHECK(compositor_context_);
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+#if defined(FML_OS_OHOS)
+  ResetImageResidencyRedrawCallback();
+#endif
+}
 
 fml::TaskRunnerAffineWeakPtr<Rasterizer> Rasterizer::GetWeakPtr() const {
   return weak_factory_.GetWeakPtr();
@@ -90,10 +99,18 @@ void Rasterizer::SetImpellerContext(
 }
 
 void Rasterizer::Setup(std::unique_ptr<Surface> surface) {
-  surface_ = std::move(surface);
-#ifdef FML_OS_OHOS
+#if defined(FML_OS_OHOS)
+  // OHOS can replace a Surface without changing the Impeller Context.
+  ResetImageResidencyRedrawCallback();
+  residency_surface_state_ = std::make_shared<ImageResidencySurfaceState>();
+  for (auto& [view_id, record] : view_records_) {
+    record.last_residency_redraw_generation = 0;
+    record.consecutive_residency_retries = 0;
+    record.had_hidden_placeholder = false;
+  }
   OHOS_LOGI("Rasterizer::Setup done.");
 #endif
+  surface_ = std::move(surface);
 
   if (max_cache_bytes_.has_value()) {
     SetResourceCacheMaxBytes(max_cache_bytes_.value(),
@@ -131,8 +148,175 @@ void Rasterizer::TeardownExternalViewEmbedder() {
   }
 }
 
+#if defined(FML_OS_OHOS)
+bool Rasterizer::AcceptImageResidencyRecoveryCallback(
+    ImageResidencySurfaceState& state,
+    int64_t view_id,
+    uint64_t view_generation,
+    std::function<bool()>& on_frame_done) {
+  std::scoped_lock lock(state.recovery_mutex);
+  if (!state.alive.load(std::memory_order_acquire)) {
+    return false;
+  }
+  auto it = state.view_states.find(view_id);
+  if (it == state.view_states.end()) {
+    return false;
+  }
+  if (it->second.generation != view_generation) {
+    if (it->second.hidden) {
+      it->second.had_rejected_callback = true;
+    }
+    return false;
+  }
+  if (on_frame_done) {
+    state.worker_recovery_checks.push_back({view_id, std::move(on_frame_done)});
+  }
+  return true;
+}
+
+std::function<void(std::function<bool()>)>
+Rasterizer::MakeImageResidencyRedrawCallback(int64_t view_id) {
+  auto state = residency_surface_state_;
+  auto raster_runner = delegate_.GetTaskRunners().GetRasterTaskRunner();
+  auto weak_self = weak_factory_.GetWeakPtr();
+  if (!state || !raster_runner) {
+    return {};
+  }
+  uint64_t view_generation = 0;
+  {
+    std::scoped_lock lock(state->recovery_mutex);
+    auto& view_state = state->view_states[view_id];
+    if (view_state.generation == 0) {
+      view_state.generation = ++state->next_view_generation;
+    }
+    view_generation = view_state.generation;
+  }
+  return [state, raster_runner, weak_self, view_id,
+          view_generation](std::function<bool()> on_frame_done) {
+    if (!state->alive.load(std::memory_order_acquire) ||
+        !AcceptImageResidencyRecoveryCallback(*state, view_id, view_generation,
+                                              on_frame_done)) {
+      // Destroy rejected on_frame_done outside recovery_mutex so any
+      // teardown_guard releases onscreen_recovery_ without lock inversion.
+      return;
+    }
+    state->generation.fetch_add(1, std::memory_order_acq_rel);
+    if (state->residency_vsync_scheduled.exchange(true,
+                                                  std::memory_order_acq_rel)) {
+      return;
+    }
+    raster_runner->PostTask([weak_self, state] {
+      state->residency_vsync_scheduled.store(false, std::memory_order_release);
+      std::vector<ImageResidencyRecoveryCheck> ready;
+      {
+        std::scoped_lock lock(state->recovery_mutex);
+        ready.swap(state->worker_recovery_checks);
+      }
+      if (state->alive.load(std::memory_order_acquire) && weak_self) {
+        for (auto& entry : ready) {
+          weak_self->active_residency_recovery_checks_.push_back(
+              std::move(entry));
+        }
+        weak_self->delegate_.OnRasterizerImageResidencyReady();
+      }
+    });
+  };
+}
+
+void Rasterizer::InvalidateViewImageResidencyChecks(int64_t view_id,
+                                                    bool is_hidden) {
+  std::vector<ImageResidencyRecoveryCheck> released;
+  if (residency_surface_state_) {
+    std::scoped_lock lock(residency_surface_state_->recovery_mutex);
+    if (is_hidden) {
+      auto& view_state = residency_surface_state_->view_states[view_id];
+      view_state.generation = ++residency_surface_state_->next_view_generation;
+      view_state.hidden = true;
+    } else {
+      residency_surface_state_->view_states.erase(view_id);
+    }
+    auto& checks = residency_surface_state_->worker_recovery_checks;
+    for (auto it = checks.begin(); it != checks.end();) {
+      if (it->view_id == view_id) {
+        released.push_back(std::move(*it));
+        it = checks.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  for (auto it = active_residency_recovery_checks_.begin();
+       it != active_residency_recovery_checks_.end();) {
+    if (it->view_id == view_id) {
+      released.push_back(std::move(*it));
+      it = active_residency_recovery_checks_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (is_hidden && !released.empty()) {
+    // Remember to trigger a redraw when this host view becomes visible again so
+    // any zero-Keep onscreen consumer re-samples and recovers without setState.
+    EnsureViewRecord(view_id).had_hidden_placeholder = true;
+  }
+  // Destroy released guards outside recovery_mutex.
+  released.clear();
+}
+
+void Rasterizer::ResetImageResidencyRedrawCallback() {
+  std::vector<ImageResidencyRecoveryCheck> abandoned;
+  if (residency_surface_state_) {
+    {
+      std::scoped_lock lock(residency_surface_state_->recovery_mutex);
+      residency_surface_state_->alive.store(false, std::memory_order_release);
+      abandoned.swap(residency_surface_state_->worker_recovery_checks);
+    }
+    residency_surface_state_.reset();
+  }
+  active_residency_recovery_checks_.clear();
+}
+
+void Rasterizer::OnImageResidencyHostVisible(int64_t view_id) {
+  bool needs_redraw = false;
+  auto found = view_records_.find(view_id);
+  if (found != view_records_.end() && found->second.had_hidden_placeholder) {
+    found->second.had_hidden_placeholder = false;
+    needs_redraw = true;
+  }
+  if (!residency_surface_state_ ||
+      !residency_surface_state_->alive.load(std::memory_order_acquire)) {
+    return;
+  }
+  {
+    std::scoped_lock lock(residency_surface_state_->recovery_mutex);
+    auto it = residency_surface_state_->view_states.find(view_id);
+    if (it != residency_surface_state_->view_states.end()) {
+      it->second.hidden = false;
+      if (it->second.had_rejected_callback) {
+        it->second.had_rejected_callback = false;
+        needs_redraw = true;
+      }
+    }
+  }
+  if (!needs_redraw) {
+    return;
+  }
+  residency_surface_state_->generation.fetch_add(1, std::memory_order_acq_rel);
+  // Already on the raster thread; request VSync directly without setting
+  // residency_vsync_scheduled (which only coalesces worker-thread PostTasks).
+  delegate_.OnRasterizerImageResidencyReady();
+}
+
+void Rasterizer::OnImageResidencyHostHidden(int64_t view_id) {
+  InvalidateViewImageResidencyChecks(view_id, /*is_hidden=*/true);
+}
+#endif
+
 void Rasterizer::Teardown() {
   is_torn_down_ = true;
+#if defined(FML_OS_OHOS)
+  ResetImageResidencyRedrawCallback();
+#endif
   if (surface_) {
     auto context_switch = surface_->MakeRenderContextCurrent();
     if (context_switch->GetResult()) {
@@ -207,6 +391,9 @@ void Rasterizer::CollectView(int64_t view_id) {
   if (external_view_embedder_) {
     external_view_embedder_->CollectView(view_id);
   }
+#if defined(FML_OS_OHOS)
+  InvalidateViewImageResidencyChecks(view_id, /*is_hidden=*/false);
+#endif
   view_records_.erase(view_id);
 }
 
@@ -715,6 +902,34 @@ Rasterizer::DoDrawResult Rasterizer::DrawToSurfaces(
   DoDrawResult result{
       .status = DoDrawStatus::kDone,
   };
+#if defined(FML_OS_OHOS)
+  std::vector<int64_t> rendered_residency_views;
+  fml::ScopedCleanupClosure finish_recovery_checks;
+  if (!active_residency_recovery_checks_.empty()) {
+    rendered_residency_views.reserve(tasks.size());
+    current_frame_rendered_residency_views_ = &rendered_residency_views;
+    std::vector<ImageResidencyRecoveryCheck> frame_recovery_checks;
+    frame_recovery_checks.swap(active_residency_recovery_checks_);
+    finish_recovery_checks = fml::ScopedCleanupClosure(
+        [this, &result, &rendered_residency_views,
+         checks = std::move(frame_recovery_checks)]() mutable {
+          current_frame_rendered_residency_views_ = nullptr;
+          for (auto& entry : checks) {
+            if (!entry.check) {
+              continue;
+            }
+            const bool view_rendered =
+                std::find(rendered_residency_views.begin(),
+                          rendered_residency_views.end(),
+                          entry.view_id) != rendered_residency_views.end();
+            if (result.status == DoDrawStatus::kGpuUnavailable ||
+                !view_rendered || entry.check()) {
+              active_residency_recovery_checks_.push_back(std::move(entry));
+            }
+          }
+        });
+  }
+#endif
   if (surface_->AllowsDrawingWhenGpuDisabled()) {
     result.resubmitted_item =
         DrawToSurfacesUnsafe(frame_timings_recorder, std::move(tasks));
@@ -795,9 +1010,34 @@ std::unique_ptr<FrameItem> Rasterizer::DrawToSurfacesUnsafe(
 
     auto& view_record = EnsureViewRecord(task->view_id);
     view_record.last_draw_status = status;
-    if (status == DrawSurfaceStatus::kSuccess) {
+    bool cache_layer_tree = status == DrawSurfaceStatus::kSuccess;
+#if defined(FML_OS_OHOS)
+    const bool residency_enabled = delegate_.IsImageResidencyEnabled();
+    cache_layer_tree =
+        cache_layer_tree ||
+        (residency_enabled && (status == DrawSurfaceStatus::kDamageEmptySkip ||
+                               status == DrawSurfaceStatus::kFailed));
+#endif
+    if (cache_layer_tree) {
       view_record.last_successful_task = std::make_unique<LayerTreeTask>(
           view_id, std::move(layer_tree), device_pixel_ratio);
+#if defined(FML_OS_OHOS)
+      if (status == DrawSurfaceStatus::kSuccess) {
+        view_record.consecutive_residency_retries = 0;
+      } else if (residency_enabled && status == DrawSurfaceStatus::kFailed &&
+                 residency_surface_state_ &&
+                 residency_surface_state_->alive.load(
+                     std::memory_order_acquire) &&
+                 view_record.consecutive_residency_retries < 2u) {
+        view_record.consecutive_residency_retries++;
+        // Advance generation so the retry bypasses empty-damage skip and
+        // forces a full redraw; call directly on the raster thread without
+        // blocking future worker-thread PostTask coalescing.
+        residency_surface_state_->generation.fetch_add(
+            1, std::memory_order_acq_rel);
+        delegate_.OnRasterizerImageResidencyReady();
+      }
+#endif
     } else if (status == DrawSurfaceStatus::kRetry) {
       resubmitted_tasks.push_back(std::make_unique<LayerTreeTask>(
           view_id, std::move(layer_tree), device_pixel_ratio));
@@ -897,6 +1137,21 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
   auto root_surface_canvas =
       embedder_root_canvas ? embedder_root_canvas : frame->Canvas();
+#if defined(FML_OS_OHOS)
+  const bool residency_enabled = delegate_.IsImageResidencyEnabled();
+  uint64_t target_residency_gen = 0;
+  bool residency_force_full = false;
+  if (residency_enabled && residency_surface_state_) {
+    target_residency_gen =
+        residency_surface_state_->generation.load(std::memory_order_acquire);
+    residency_force_full =
+        target_residency_gen !=
+        EnsureViewRecord(view_id).last_residency_redraw_generation;
+    if (residency_force_full) {
+      TRACE_EVENT0("flutter", "Rasterizer::ImageResidencyRedraw");
+    }
+  }
+#endif
   auto compositor_frame = compositor_context_->AcquireFrame(
       target_surface->GetContext(),  // skia GrContext
       root_surface_canvas,           // root surface canvas
@@ -920,8 +1175,11 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
   if (frame->framebuffer_info().supports_partial_repaint) {
     // Embedder submission can clear the entire surface.
     const bool force_full_repaint =
-        frame_embedder &&
-        (!raster_thread_merger_ || raster_thread_merger_->IsMerged());
+#if defined(FML_OS_OHOS)
+        residency_force_full ||
+#endif
+        (frame_embedder &&
+         (!raster_thread_merger_ || raster_thread_merger_->IsMerged()));
 
     damage = std::make_unique<FrameDamage>();
     auto existing_damage = frame->framebuffer_info().existing_damage;
@@ -947,6 +1205,18 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
     ignore_raster_cache = false;
   }
 
+#if defined(FML_OS_OHOS)
+  const uintptr_t residency_target_id =
+      residency_enabled
+          ? (reinterpret_cast<uintptr_t>(residency_surface_state_.get()) ^
+             (static_cast<uintptr_t>(view_id) * 0x9e3779b97f4a7c15ULL))
+          : 0;
+  impeller::ScopedImageResidencyRecovery recovery_scope(
+      delegate_.IsImageResidencyViewHostVisible(view_id),
+      residency_enabled ? MakeImageResidencyRedrawCallback(view_id)
+                        : impeller::ImageResidencyRedrawCallback{},
+      residency_target_id);
+#endif
   RasterStatus frame_status =
       compositor_frame->Raster(layer_tree,           // layer tree
                                ignore_raster_cache,  // ignore raster cache
@@ -965,14 +1235,24 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
   frame->set_submit_info(submit_info);
 
+#if defined(FML_OS_OHOS)
+  std::optional<bool> submitted;
+#endif
   if (frame_embedder &&
       (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) {
     FML_DCHECK(!frame->IsSubmitted());
     frame_embedder->SubmitFlutterView(view_id, target_surface->GetContext(),
                                       target_surface->GetAiksContext(),
                                       std::move(frame));
+#if defined(FML_OS_OHOS)
+    submitted = recovery_scope.SubmitResult();
+#endif
   } else {
+#if defined(FML_OS_OHOS)
+    submitted = frame->Submit();
+#else
     frame->Submit();
+#endif
   }
 
 #if !SLIMPELLER
@@ -985,8 +1265,32 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
   if (frame_status == RasterStatus::kResubmit) {
     return DrawSurfaceStatus::kRetry;
+#if defined(FML_OS_OHOS)
+  } else if (residency_enabled &&
+             (submitted == false || recovery_scope.Failed())) {
+    if (recovery_scope.HiddenPlaceholderUsed()) {
+      EnsureViewRecord(view_id).had_hidden_placeholder = true;
+    }
+    return DrawSurfaceStatus::kFailed;
+#endif
   } else {
     FML_CHECK(frame_status == RasterStatus::kSuccess);
+#if defined(FML_OS_OHOS)
+    if (residency_enabled && submitted == true) {
+      const bool did_replay_display_list =
+          !submit_info.buffer_damage.has_value() ||
+          !submit_info.buffer_damage->IsEmpty();
+      if (did_replay_display_list) {
+        auto& view_record = EnsureViewRecord(view_id);
+        view_record.last_residency_redraw_generation = target_residency_gen;
+        view_record.had_hidden_placeholder =
+            recovery_scope.HiddenPlaceholderUsed();
+        if (current_frame_rendered_residency_views_) {
+          current_frame_rendered_residency_views_->push_back(view_id);
+        }
+      }
+    }
+#endif
     return DrawSurfaceStatus::kSuccess;
   }
 
@@ -999,6 +1303,13 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 bool Rasterizer::ShouldSkipNoDamageLayerTree(flutter::LayerTree& layer_tree,
                                              int64_t view_id,
                                              Surface& target_surface) {
+#if defined(FML_OS_OHOS)
+  if (delegate_.IsImageResidencyEnabled() && residency_surface_state_ &&
+      residency_surface_state_->generation.load(std::memory_order_acquire) !=
+          EnsureViewRecord(view_id).last_residency_redraw_generation) {
+    return false;
+  }
+#endif
   if (external_view_embedder_ && !UsesDirectViewSurfaces() &&
       (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) {
     // When external_view_embedder_ SubmitFlutterView is involved, the dirty

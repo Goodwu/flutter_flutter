@@ -14,6 +14,7 @@
 #include "flutter/shell/common/thread_host.h"
 #include "flutter/shell/platform/ohos/accessibility/ohos_semantics_inspector.h"
 #include "flutter/shell/platform/ohos/ohos_display.h"
+#include "flutter/shell/platform/ohos/ohos_pixelmap_pin_wrapper.h"
 #include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
 
 #include "flutter/shell/platform/ohos/ohos_logging.h"
@@ -283,6 +284,11 @@ OHOSShellHolder::OHOSShellHolder(
       );
   FML_DLOG(INFO) << "shell create end";
   if (shell_) {
+    const bool supported = OHOSPixelMapPinWrapper::IsSupported();
+    shell_->GetImagePinPolicyForPlatform()->SetStartupAllowed(supported);
+    FML_DLOG(INFO) << "OHOS image residency: engine=" << this
+                   << " op=config reason=startup result=locked supported="
+                   << supported;
     ConfigureShell(shell_.get());
   }
 
@@ -426,15 +432,10 @@ std::unique_ptr<OHOSShellHolder> OHOSShellHolder::Spawn(
   std::unique_ptr<flutter::Shell> shell =
       shell_->Spawn(std::move(config.value()), initial_route,
                     on_create_platform_view, on_create_rasterizer);
-  // Register the OHOS image decoder after Spawn returns. At this point the
-  // spawned shell has completed Setup() (is_set_up_ == true), so the DCHECKs
-  // in RegisterImageDecoder are satisfied. ConfigureShell handles thread
-  // safety: if called on the platform thread (sync Spawn), it calls
-  // RegisterImageDecoder directly; if called on a worker thread (SpawnAsync),
-  // it posts to the platform thread and blocks on a latch until completion,
-  // ensuring the Shell pointer is never dereferenced after destruction.
   if (shell) {
-    ConfigureShell(shell.get());
+    // Engine::Spawn already inherited the parent's OHOS image decoder before
+    // running the spawned isolate; only configure worker priorities here.
+    ConfigureShell(shell.get(), /*register_decoder=*/false);
   }
   std::unique_ptr<OHOSShellHolder> spawned(new OHOSShellHolder(
       GetSettings(), napi_facade, thread_host_, std::move(shell),
@@ -477,7 +478,7 @@ void OHOSShellHolder::NotifyLowMemoryWarning() {
 }
 
 // static
-void OHOSShellHolder::ConfigureShell(Shell* shell) {
+void OHOSShellHolder::ConfigureShell(Shell* shell, bool register_decoder) {
   if (!shell) {
     return;
   }
@@ -488,6 +489,10 @@ void OHOSShellHolder::ConfigureShell(Shell* shell) {
       FML_DLOG(ERROR) << "Failed to set Workers task runner priority";
     }
   });
+
+  if (!register_decoder) {
+    return;
+  }
 
   // Shell::RegisterImageDecoder DCHECKs that it is called on the platform
   // thread. When already on the platform thread (primary constructor, sync
@@ -534,6 +539,17 @@ bool OHOSShellHolder::UpdateDisplayMetrics() {
   displays.push_back(std::make_unique<OHOSDisplay>(napi_facade_));
   shell_->OnDisplayUpdates(std::move(displays));
   return true;
+}
+
+OHOSShellHolder::ImageResidencyHostHandle
+OHOSShellHolder::GetImageResidencyHostHandle() const {
+  return {
+      shell_->GetImagePinPolicyForPlatform(),
+      shell_->GetTaskRunners().GetUITaskRunner(),
+      shell_->GetEngine(),
+      shell_->GetTaskRunners().GetRasterTaskRunner(),
+      shell_->GetRasterizer(),
+  };
 }
 
 void OHOSShellHolder::Launch(

@@ -19,6 +19,7 @@
 #include "flutter/impeller/renderer/context.h"
 #include "flutter/lib/ui/painting/ohos_color_space.h"
 #if defined(FML_OS_OHOS)
+#include "flutter/display_list/image/image_pin_resource.h"
 #include "flutter/lib/ui/painting/image_generator.h"
 #endif  // FML_OS_OHOS
 #include "impeller/core/device_buffer.h"
@@ -77,13 +78,12 @@ static constexpr bool kShouldUseMallocDeviceBuffer = false;
 
 #ifdef FML_OS_OHOS
 // [an optimization method]
-// By default, Android uses Skia rendering and OHOS platform uses Impeller rendering.
-// Whether on Android or OHOS platforms, in debug mode, rendering overrized images
-// by Impeller will take a long time.
-// But in release mode, the time for rendering on Android is short.
-// Anyway, it is an optimization method that OHOS platform can
-// use the pixelmap interface of the SDK
-// to scale overrized images and accelerate rendering.
+// By default, Android uses Skia rendering and OHOS platform uses Impeller
+// rendering. Whether on Android or OHOS platforms, in debug mode, rendering
+// overrized images by Impeller will take a long time. But in release mode, the
+// time for rendering on Android is short. Anyway, it is an optimization method
+// that OHOS platform can use the pixelmap interface of the SDK to scale
+// overrized images and accelerate rendering.
 static constexpr bool kNotScalePixels = true;
 #else
 static constexpr bool kNotScalePixels = false;
@@ -370,14 +370,13 @@ namespace {
 SkISize GetOhosDmaDecodeDimensions(ImageDescriptor* rawDescriptor,
                                    SkISize targetSize,
                                    impeller::ISize maxTextureSize) {
-  const SkISize sourceDimensions =
-      SkISize::Make(rawDescriptor->image_info().width,
-                    rawDescriptor->image_info().height);
-  const SkISize sourceWithinMaxTexture = SkISize::Make(
-      std::min(static_cast<int32_t>(maxTextureSize.width),
-               sourceDimensions.width()),
-      std::min(static_cast<int32_t>(maxTextureSize.height),
-               sourceDimensions.height()));
+  const SkISize sourceDimensions = SkISize::Make(
+      rawDescriptor->image_info().width, rawDescriptor->image_info().height);
+  const SkISize sourceWithinMaxTexture =
+      SkISize::Make(std::min(static_cast<int32_t>(maxTextureSize.width),
+                             sourceDimensions.width()),
+                    std::min(static_cast<int32_t>(maxTextureSize.height),
+                             sourceDimensions.height()));
   if (targetSize.isEmpty()) {
     return sourceWithinMaxTexture;
   }
@@ -393,10 +392,13 @@ SkISize GetOhosDmaDecodeDimensions(ImageDescriptor* rawDescriptor,
   return sourceWithinMaxTexture;
 }
 
-bool TryCreateOhosDmaImage(ImageDescriptor* rawDescriptor,
-                           const std::shared_ptr<impeller::Context>& context,
-                           SkISize targetSize,
-                           const ImageDecoder::ImageResult& result) {
+bool TryCreateOhosDmaImage(
+    ImageDescriptor* rawDescriptor,
+    const std::shared_ptr<impeller::Context>& context,
+    const fml::RefPtr<fml::TaskRunner>& io_runner,
+    const std::shared_ptr<fml::ConcurrentTaskRunner>& concurrent_task_runner,
+    SkISize targetSize,
+    const ImageDecoder::ImageResult& result) {
   if (!rawDescriptor->is_compressed() ||
       context->GetBackendType() != impeller::Context::BackendType::kVulkan) {
     return false;
@@ -420,7 +422,30 @@ bool TryCreateOhosDmaImage(ImageDescriptor* rawDescriptor,
   }
   FML_LOG(INFO) << "OHOS DMA: zero-copy image decode path selected "
                 << decodeDimensions.width() << "x" << decodeDimensions.height();
-  result(impeller::DlImageImpeller::Make(std::move(texture)), std::string());
+  auto resource = externalSource->GetResidencyResource();
+  // Managed purgeable DMA images share layout and residency state between
+  // sampling and public byte reads; route them through the raster runner.
+  // Unmanaged DMA (including when residency is disabled) preserves the baseline
+  // kIO route.
+  auto image = impeller::DlImageImpeller::Make(
+      std::move(texture),
+      resource ? DlImage::OwningContext::kRaster : DlImage::OwningContext::kIO);
+  if (resource) {
+    resource->SetDispatchers(
+        [concurrent_task_runner](ImagePinTask task) {
+          concurrent_task_runner->PostTask(std::move(task));
+        },
+        [io_runner, concurrent_task_runner](uint64_t delay_ms,
+                                            ImagePinTask task) {
+          io_runner->PostDelayedTask(
+              [concurrent_task_runner, task = std::move(task)]() mutable {
+                concurrent_task_runner->PostTask(std::move(task));
+              },
+              fml::TimeDelta::FromMilliseconds(delay_ms));
+        });
+    image->SetResidencyResource(std::move(resource));
+  }
+  result(std::move(image), std::string());
   return true;
 }
 #endif  // FML_OS_OHOS && IMPELLER_SUPPORTS_RENDERING
@@ -721,13 +746,13 @@ void ImageDecoderImpeller::UploadTextureToPrivate(
   gpu_disabled_switch->Execute(
       fml::SyncSwitch::Handlers()
           .SetIfFalse(
-          [&result, context, buffer, image_info, resize_info, colorspace] {
-            sk_sp<DlImage> image;
-            std::string decode_error;
-            std::tie(image, decode_error) = UnsafeUploadTextureToPrivate(
-                context, buffer, image_info, resize_info, colorspace);
-            result(image, decode_error);
-          })
+              [&result, context, buffer, image_info, resize_info, colorspace] {
+                sk_sp<DlImage> image;
+                std::string decode_error;
+                std::tie(image, decode_error) = UnsafeUploadTextureToPrivate(
+                    context, buffer, image_info, resize_info, colorspace);
+                result(image, decode_error);
+              })
           .SetIfTrue([&result, context, buffer, image_info, resize_info,
                       colorspace] {
             auto result_ptr = std::make_shared<ImageResult>(std::move(result));
@@ -830,6 +855,9 @@ void ImageDecoderImpeller::Decode(fml::RefPtr<ImageDescriptor> descriptor,
        context = context_.get(),  //
        options,
        io_runner = runners_.GetIOTaskRunner(),  //
+#if defined(FML_OS_OHOS) && IMPELLER_SUPPORTS_RENDERING
+       concurrent_task_runner = concurrent_task_runner_,
+#endif
        result,
        wide_gamut_enabled = wide_gamut_enabled_,  //
        gpu_disabled_switch = gpu_disabled_switch_]() {
@@ -850,11 +878,13 @@ void ImageDecoderImpeller::Decode(fml::RefPtr<ImageDescriptor> descriptor,
         // hand us a GPU-resident texture wrapping platform-owned memory. Any
         // failure silently falls through to the regular decompress + upload
         // path below.
-        if (options.target_format == ImageDecoder::TargetPixelFormat::kDontCare) {
-          const SkISize target_size = SkISize::Make(
-              static_cast<int32_t>(options.target_width),
-              static_cast<int32_t>(options.target_height));
-          if (TryCreateOhosDmaImage(raw_descriptor, context, target_size,
+        if (options.target_format ==
+            ImageDecoder::TargetPixelFormat::kDontCare) {
+          const SkISize target_size =
+              SkISize::Make(static_cast<int32_t>(options.target_width),
+                            static_cast<int32_t>(options.target_height));
+          if (TryCreateOhosDmaImage(raw_descriptor, context, io_runner,
+                                    concurrent_task_runner, target_size,
                                     result)) {
             return;
           }
@@ -884,12 +914,12 @@ void ImageDecoderImpeller::Decode(fml::RefPtr<ImageDescriptor> descriptor,
         auto upload_texture_and_invoke_result = [result, context, bitmap_result,
                                                  gpu_disabled_switch,
                                                  colorspace2]() {
-          UploadTextureToPrivate(result, context,              //
+          UploadTextureToPrivate(result, context,               //
                                  bitmap_result->device_buffer,  //
                                  bitmap_result->image_info,     //
                                  bitmap_result->resize_info,    //
-                                 gpu_disabled_switch,          //
-                                 colorspace2                   //
+                                 gpu_disabled_switch,           //
+                                 colorspace2                    //
           );
         };
         // The I/O image uploads are not threadsafe on GLES.
