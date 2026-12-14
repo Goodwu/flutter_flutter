@@ -21,6 +21,10 @@ class Texture;
 
 namespace flutter {
 
+#if defined(FML_OS_OHOS)
+class ImagePinResource;
+#endif  // FML_OS_OHOS
+
 //------------------------------------------------------------------------------
 /// @brief      Represents an image whose allocation is (usually) resident on
 ///             device memory.
@@ -39,6 +43,18 @@ class DlImage : public SkRefCnt {
   static sk_sp<DlImage> Make(sk_sp<SkImage> image);
 
   virtual ~DlImage();
+
+#if defined(FML_OS_OHOS)
+  // Metadata is attached before publication and shared by all wrappers of the
+  // same native backing. Null means this image is not managed. It carries no
+  // page or rendering visibility facts.
+  std::shared_ptr<ImagePinResource> GetResidencyResource() const {
+    return residency_resource_;
+  }
+  void SetResidencyResource(std::shared_ptr<ImagePinResource> resource) {
+    residency_resource_ = std::move(resource);
+  }
+#endif  // FML_OS_OHOS
 
   //----------------------------------------------------------------------------
   /// @brief      If this display list image is meant to be used by the Skia
@@ -139,6 +155,11 @@ class DlImage : public SkRefCnt {
 
  protected:
   DlImage();
+
+#if defined(FML_OS_OHOS)
+ private:
+  std::shared_ptr<ImagePinResource> residency_resource_;
+#endif  // FML_OS_OHOS
 };
 
 }  // namespace flutter
