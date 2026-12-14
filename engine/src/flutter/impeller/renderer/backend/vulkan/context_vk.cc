@@ -30,6 +30,9 @@
 #include "flutter/fml/cpu_affinity.h"
 #include "flutter/fml/trace_event.h"
 #include "impeller/base/validation.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/core/texture.h"
+#endif
 #include "impeller/renderer/backend/vulkan/allocator_vk.h"
 #include "impeller/renderer/backend/vulkan/capabilities_vk.h"
 #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
@@ -129,8 +132,43 @@ ContextVK::ContextVK(const Flags& flags)
     : Context(flags), hash_(CalculateHash(this)) {}
 
 ContextVK::~ContextVK() {
+#if defined(FML_OS_OHOS)
+  if (fence_waiter_) {
+    fence_waiter_->Terminate();
+  }
+#endif
   if (device_holder_ && device_holder_->device) {
+#if defined(FML_OS_OHOS)
+    const auto result = device_holder_->device->waitIdle();
+    const bool device_idle = result == vk::Result::eSuccess ||
+                             result == vk::Result::eErrorDeviceLost;
+    if (!device_idle && fence_waiter_ &&
+        fence_waiter_->HasPendingSubmissions()) {
+      // Retain GPU libraries/allocators referenced by in-flight command buffers
+      // so C++ member destruction cannot destroy in-use pipelines or samplers.
+      Lock transparent_lock(transparent_texture_mutex_);
+      Lock desc_lock(desc_pool_mutex_);
+      fence_waiter_->KeepAliveUntilDeviceIdle(
+          [allocator = std::move(allocator_),
+           shader_library = std::move(shader_library_),
+           sampler_library = std::move(sampler_library_),
+           pipeline_library = std::move(pipeline_library_),
+           yuv_conversion_library = std::move(yuv_conversion_library_),
+           resource_manager = std::move(resource_manager_),
+           descriptor_pool_recycler = std::move(descriptor_pool_recycler_),
+           command_pool_recycler = std::move(command_pool_recycler_),
+           transparent_texture = std::move(transparent_texture_),
+           cached_descriptor_pool = std::move(cached_descriptor_pool_),
+           gpu_tracer = std::move(gpu_tracer_)] {});
+    }
+    if (fence_waiter_ &&
+        !fence_waiter_->RetirePendingSubmissions(result, device_holder_)) {
+      // A retained submission may still be using a thread-local pool.
+      return;
+    }
+#else
     [[maybe_unused]] auto result = device_holder_->device->waitIdle();
+#endif
   }
   if (command_pool_recycler_) {
     command_pool_recycler_->DestroyThreadLocalPools();
@@ -593,20 +631,21 @@ const vk::Device& ContextVK::GetDevice() const {
   return device_holder_->device.get();
 }
 
-void ContextVK::WaitIdle() const {
+vk::Result ContextVK::WaitIdle() const {
   // vkDeviceWaitIdle is equivalent to calling vkQueueWaitIdle on all queues.
   // We must call vkQueueWaitIdle to acquire the queue lock, ensuring that the
   // queue is not accessed concurrently.
-  if (queues_.graphics_queue) {
-    queues_.graphics_queue->WaitIdle();
+  vk::Result result = vk::Result::eSuccess;
+  for (const auto& queue : {queues_.graphics_queue, queues_.compute_queue,
+                            queues_.transfer_queue}) {
+    if (queue) {
+      const auto idle_result = queue->WaitIdle();
+      if (idle_result != vk::Result::eSuccess) {
+        result = idle_result;
+      }
+    }
   }
-  if (queues_.compute_queue) {
-    queues_.compute_queue->WaitIdle();
-  }
-  if (queues_.transfer_queue) {
-    queues_.transfer_queue->WaitIdle();
-  }
-  return;
+  return result;
 }
 
 const std::shared_ptr<fml::ConcurrentTaskRunner>
@@ -637,6 +676,29 @@ const std::shared_ptr<const Capabilities>& ContextVK::GetCapabilities() const {
 const std::shared_ptr<QueueVK>& ContextVK::GetGraphicsQueue() const {
   return queues_.graphics_queue;
 }
+
+#if defined(FML_OS_OHOS)
+std::shared_ptr<const Texture> ContextVK::GetTransparentTexture() const {
+  Lock lock(transparent_texture_mutex_);
+  if (!transparent_texture_) {
+    auto texture = allocator_->CreateTexture(TextureDescriptor{
+        .storage_mode = StorageMode::kDevicePrivate,
+        .format = PixelFormat::kR8G8B8A8UNormInt,
+        .size = {1, 1},
+    });
+    constexpr uint8_t kTransparent[] = {0, 0, 0, 0};
+    // SetContents submits the upload and shader-read transition on the same
+    // graphics queue as subsequent draws of this texture.
+    if (!texture || !texture->SetContents(kTransparent, sizeof(kTransparent))) {
+      VALIDATION_LOG << "Could not upload the transparent residency texture.";
+      return nullptr;
+    }
+    texture->SetLabel("Image residency transparent texture");
+    transparent_texture_ = std::move(texture);
+  }
+  return transparent_texture_;
+}
+#endif
 
 vk::PhysicalDevice ContextVK::GetPhysicalDevice() const {
   return device_holder_->physical_device;

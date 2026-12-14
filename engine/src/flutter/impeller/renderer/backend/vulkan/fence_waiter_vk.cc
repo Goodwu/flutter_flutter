@@ -12,11 +12,13 @@
 #include <sys/resource.h>
 #endif
 
-
 #include "flutter/fml/cpu_affinity.h"
 #include "flutter/fml/thread.h"
 #include "flutter/fml/trace_event.h"
 #include "impeller/base/validation.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/backend/vulkan/queue_vk.h"
+#endif
 
 namespace impeller {
 
@@ -28,19 +30,48 @@ class WaitSetEntry {
         new WaitSetEntry(std::move(p_fence), p_callback));
   }
 
+#if defined(FML_OS_OHOS)
+  static std::shared_ptr<WaitSetEntry> Create(
+      const std::shared_ptr<vk::UniqueFence>& fence,
+      fml::closure callback,
+      fml::closure error_callback = {}) {
+    return std::shared_ptr<WaitSetEntry>(new WaitSetEntry(
+        fence, std::move(callback), std::move(error_callback)));
+  }
+
+  fml::closure TakeErrorCallback() { return std::move(error_callback_); }
+#endif
+
   void UpdateSignalledStatus(const vk::Device& device) {
     if (is_signalled_) {
       return;
     }
-    is_signalled_ = device.getFenceStatus(fence_.get()) == vk::Result::eSuccess;
+    is_signalled_ = device.getFenceStatus(GetFence()) == vk::Result::eSuccess;
   }
 
-  const vk::Fence& GetFence() const { return fence_.get(); }
+  const vk::Fence& GetFence() const {
+#if defined(FML_OS_OHOS)
+    if (shared_fence_) {
+      return shared_fence_->get();
+    }
+#endif
+    return fence_.get();
+  }
 
   bool IsSignalled() const { return is_signalled_; }
 
  private:
   vk::UniqueFence fence_;
+#if defined(FML_OS_OHOS)
+  std::shared_ptr<vk::UniqueFence> shared_fence_;
+  fml::closure error_callback_;
+  WaitSetEntry(const std::shared_ptr<vk::UniqueFence>& fence,
+               fml::closure callback,
+               fml::closure error_callback)
+      : shared_fence_(fence),
+        error_callback_(std::move(error_callback)),
+        callback_(fml::ScopedCleanupClosure{std::move(callback)}) {}
+#endif
   fml::ScopedCleanupClosure callback_;
   bool is_signalled_ = false;
 
@@ -83,6 +114,169 @@ bool FenceWaiterVK::AddFence(vk::UniqueFence fence,
   return true;
 }
 
+#if defined(FML_OS_OHOS)
+bool FenceWaiterVK::IsTerminated() {
+  std::scoped_lock lock(wait_set_mutex_);
+  return terminate_;
+}
+bool FenceWaiterVK::AddFence(const std::shared_ptr<vk::UniqueFence>& fence,
+                             fml::closure&& callback,
+                             fml::closure error_callback) {
+  if (!fence || !*fence || !callback) {
+    return false;
+  }
+  {
+    std::scoped_lock lock(wait_set_mutex_);
+    if (terminate_ || exited_) {
+      return false;
+    }
+    wait_set_.emplace_back(WaitSetEntry::Create(fence, std::move(callback),
+                                                std::move(error_callback)));
+  }
+  wait_set_cv_.notify_one();
+  return true;
+}
+
+bool FenceWaiterVK::AddFenceOrWait(
+    const QueueVK& queue,
+    const std::shared_ptr<vk::UniqueFence>& fence,
+    fml::closure completed,
+    fml::closure keep_alive_on_failure,
+    fml::closure error_callback) {
+  if (AddFence(fence, std::move(completed), std::move(error_callback))) {
+    return true;
+  }
+  const auto result = queue.WaitIdle();
+  if (result == vk::Result::eSuccess) {
+    completed();
+    // If the background waiter previously exited, also retire any earlier
+    // fences whose GPU work has now completed.
+    DrainCompletedSubmissions();
+    return true;
+  }
+  // Retain only GPU resources (never re-invoke business completion callbacks
+  // after returning false, since callers report kError immediately).
+  fml::closure retained = keep_alive_on_failure
+                              ? std::move(keep_alive_on_failure)
+                              : std::move(completed);
+  bool log_error = false;
+  {
+    std::scoped_lock lock(wait_set_mutex_);
+    if (!wait_failed_logged_) {
+      wait_failed_logged_ = true;
+      log_error = true;
+    }
+    deferred_fences_.emplace_back(
+        WaitSetEntry::Create(fence, std::move(retained)));
+  }
+  if (log_error) {
+    FML_LOG(ERROR) << "Vulkan completion wait failed: "
+                   << vk::to_string(result);
+  } else {
+    FML_DLOG(ERROR) << "Vulkan completion wait failed: "
+                    << vk::to_string(result);
+  }
+  return false;
+}
+
+void FenceWaiterVK::KeepAliveUntilDeviceIdle(fml::closure resources) {
+  std::scoped_lock lock(wait_set_mutex_);
+  failed_submissions_.push_back(std::move(resources));
+}
+
+bool FenceWaiterVK::HasPendingSubmissions() {
+  std::scoped_lock lock(wait_set_mutex_);
+  return !wait_set_.empty() || !deferred_fences_.empty() ||
+         !failed_submissions_.empty();
+}
+
+void FenceWaiterVK::DrainCompletedSubmissions() {
+  auto device_holder = device_holder_.lock();
+  if (!device_holder || !device_holder->GetDevice()) {
+    return;
+  }
+  WaitSet retired_fences;
+  {
+    std::scoped_lock lock(wait_set_mutex_);
+    // Only retire entries whose own VkFence is signalled; never call
+    // vkDeviceWaitIdle() here because concurrent queue submissions could be
+    // retired before their GPU reads complete.
+    const auto& device = device_holder->GetDevice();
+    auto drain_set = [&](WaitSet& set) {
+      for (auto it = set.begin(); it != set.end();) {
+        if ((*it)->IsSignalled() ||
+            device.getFenceStatus((*it)->GetFence()) == vk::Result::eSuccess) {
+          retired_fences.push_back(std::move(*it));
+          it = set.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    };
+    if (!deferred_fences_.empty()) {
+      drain_set(deferred_fences_);
+    }
+    // Only touch wait_set_ after the waiter thread has exited (never while
+    // WaitUntilEmpty() may be running during termination).
+    if (exited_ && !wait_set_.empty()) {
+      drain_set(wait_set_);
+    }
+  }
+  // Run fence callbacks outside the lock.
+  retired_fences.clear();
+}
+
+bool FenceWaiterVK::RetirePendingSubmissions(
+    vk::Result idle_result,
+    std::shared_ptr<DeviceHolderVK> device) {
+  WaitSet pending_fences;
+  WaitSet deferred_fences;
+  std::vector<fml::closure> failed_submissions;
+  {
+    std::scoped_lock lock(wait_set_mutex_);
+    FML_DCHECK(terminate_);
+    pending_fences.swap(wait_set_);
+    deferred_fences.swap(deferred_fences_);
+    failed_submissions.swap(failed_submissions_);
+  }
+  if (idle_result == vk::Result::eSuccess ||
+      idle_result == vk::Result::eErrorDeviceLost ||
+      (pending_fences.empty() && deferred_fences.empty() &&
+       failed_submissions.empty())) {
+    return true;
+  }
+  FML_LOG(ERROR) << "Retaining Vulkan submissions after device idle failure: "
+                 << vk::to_string(idle_result);
+  // Only the process can reclaim these when the device never confirms idle.
+  // Destroying either set here could release a Pin while the GPU is reading.
+  struct PendingSubmissions {
+    std::shared_ptr<DeviceHolderVK> device;
+    WaitSet pending_fences;
+    WaitSet deferred_fences;
+    std::vector<fml::closure> failed_submissions;
+  };
+  new PendingSubmissions{std::move(device), std::move(pending_fences),
+                         std::move(deferred_fences),
+                         std::move(failed_submissions)};
+  return false;
+}
+void FenceWaiterVK::FailPendingSubmissionsOnExit() {
+  std::vector<fml::closure> error_callbacks;
+  {
+    std::scoped_lock lock(wait_set_mutex_);
+    exited_ = true;
+    for (const auto& entry : wait_set_) {
+      if (auto on_error = entry->TakeErrorCallback()) {
+        error_callbacks.push_back(std::move(on_error));
+      }
+    }
+  }
+  for (auto& on_error : error_callbacks) {
+    on_error();
+  }
+}
+#endif
+
 static std::vector<vk::Fence> GetFencesForWaitSet(const WaitSet& set) {
   std::vector<vk::Fence> fences;
   for (const auto& entry : set) {
@@ -123,10 +317,16 @@ void FenceWaiterVK::Main() {
 
     if (terminate) {
       WaitUntilEmpty();
+#if defined(FML_OS_OHOS)
+      FailPendingSubmissionsOnExit();
+#endif
       break;
     }
 
     if (!Wait()) {
+#if defined(FML_OS_OHOS)
+      FailPendingSubmissionsOnExit();
+#endif
       break;
     }
   }
@@ -236,14 +436,15 @@ void FenceWaiterVK::setQosOnLowMemory(int64_t lowMemoryLevel) {
 void FenceWaiterVK::processQosLevel() {
   if (lowMemoryLevel_ == OHOS_MEMORY_LEVEL_CRITICAL) {
     if (OH_QoS_SetThreadQoS(QoS_Level::QOS_USER_INTERACTIVE) != 0) {
-      FML_LOG(ERROR)
-          << "Failed to set qos level QOS_USER_INTERACTIVE in IplrVkFenceWait thread.";
+      FML_LOG(ERROR) << "Failed to set qos level QOS_USER_INTERACTIVE in "
+                        "IplrVkFenceWait thread.";
     }
   } else {
     if (OH_QoS_SetThreadQoS(QoS_Level::QOS_DEADLINE_REQUEST) != 0 ||
-        ::setpriority(PRIO_PROCESS, gettid(), -20) != 0) { // -20实际代表线程默认优先级
-      FML_LOG(ERROR)
-          << "Failed to set qos level QOS_DEADLINE_REQUEST in IplrVkFenceWait thread.";
+        ::setpriority(PRIO_PROCESS, gettid(), -20) !=
+            0) {  // -20实际代表线程默认优先级
+      FML_LOG(ERROR) << "Failed to set qos level QOS_DEADLINE_REQUEST in "
+                        "IplrVkFenceWait thread.";
     }
   }
 }

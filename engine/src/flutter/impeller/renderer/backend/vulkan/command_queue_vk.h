@@ -5,6 +5,10 @@
 #ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_COMMAND_QUEUE_VK_H_
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_COMMAND_QUEUE_VK_H_
 
+#include "flutter/fml/build_config.h"
+#if defined(FML_OS_OHOS)
+#include "flutter/fml/closure.h"
+#endif
 #include "impeller/renderer/command_queue.h"
 
 namespace impeller {
@@ -20,6 +24,14 @@ class CommandQueueVK : public CommandQueue {
   fml::Status Submit(const std::vector<std::shared_ptr<CommandBuffer>>& buffers,
                      const CompletionCallback& completion_callback = {},
                      bool block_on_schedule = false) override;
+
+#if defined(FML_OS_OHOS)
+  // Runs on_submitted when vkQueueSubmit succeeds, even if completion
+  // registration later fails. Image layout publication uses this distinction.
+  fml::Status Submit(const std::vector<std::shared_ptr<CommandBuffer>>& buffers,
+                     const CompletionCallback& completion_callback,
+                     const fml::closure& on_submitted);
+#endif
 
  private:
   std::weak_ptr<ContextVK> context_;

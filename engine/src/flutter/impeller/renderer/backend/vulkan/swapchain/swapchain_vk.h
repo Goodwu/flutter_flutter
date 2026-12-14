@@ -81,6 +81,12 @@ class SwapchainVK {
     return std::nullopt;
   }
 
+#if defined(FML_OS_OHOS)
+  // Returns true once after an internal swapchain recreation so the owning
+  // surface context invalidates cached partial-repaint damage.
+  virtual bool ConsumeRecreatedFlag() { return false; }
+#endif
+
  protected:
   SwapchainVK();
 };

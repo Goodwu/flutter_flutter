@@ -115,6 +115,11 @@ void SurfaceContextVK::ClearSwapchain() {
 std::unique_ptr<Surface> SurfaceContextVK::AcquireNextSurface() {
   TRACE_EVENT0("impeller", __FUNCTION__);
   auto surface = swapchain_ ? swapchain_->AcquireNextDrawable() : nullptr;
+#if defined(FML_OS_OHOS)
+  if (swapchain_ && swapchain_->ConsumeRecreatedFlag()) {
+    swapchain_changed_ = true;
+  }
+#endif
   if (!surface) {
     return nullptr;
   }

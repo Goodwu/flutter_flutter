@@ -88,6 +88,13 @@ std::unique_ptr<Surface> KHRSwapchainVK::AcquireNextDrawable(
   // down and make a new one.
   auto context = impl_->GetContext();
   auto [surface, old_swapchain] = impl_->DestroySwapchain();
+#if defined(FML_OS_OHOS)
+  if (!surface && !old_swapchain) {
+    VALIDATION_LOG << "Could not update swapchain after failed idle wait.";
+    impl_.reset();
+    return nullptr;
+  }
+#endif
 
   auto new_impl =
       KHRSwapchainImplVK::Create(context, std::move(surface), size_,
@@ -100,6 +107,9 @@ std::unique_ptr<Surface> KHRSwapchainVK::AcquireNextDrawable(
     return nullptr;
   }
   impl_ = std::move(new_impl);
+#if defined(FML_OS_OHOS)
+  recreated_ = true;
+#endif
 
   //----------------------------------------------------------------------------
   /// We managed to recreate the swapchain in the new configuration. Try again.
@@ -137,5 +147,13 @@ std::optional<vk::Result> KHRSwapchainVK::ConsumeLastPresentResult() {
   }
   return impl_->ConsumeLastPresentResult();
 }
+
+#if defined(FML_OS_OHOS)
+bool KHRSwapchainVK::ConsumeRecreatedFlag() {
+  const bool recreated = recreated_;
+  recreated_ = false;
+  return recreated;
+}
+#endif
 
 }  // namespace impeller

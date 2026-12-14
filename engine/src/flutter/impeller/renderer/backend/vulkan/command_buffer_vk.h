@@ -77,6 +77,23 @@ class CommandBufferVK final
       PipelineKey pipeline_key,
       const ContextVK& context);
 
+#if defined(FML_OS_OHOS)
+  bool HasImageRead(const TextureSourceVK* texture) const;
+  bool HasImageReads() const {
+    return tracked_objects_ && tracked_objects_->HasImageReads();
+  }
+  bool TrackWithRead(const std::shared_ptr<const TextureSourceVK>& texture,
+                     std::shared_ptr<void> read);
+  void MarkImageReadFailed();
+
+  // After encoding, retire reads on GPU completion independently of retained
+  // command-buffer/texture lifetimes (the onscreen swapchain retains these).
+  TextureReadCache TakeImageReads() {
+    return tracked_objects_ ? tracked_objects_->TakeImageReads()
+                            : TextureReadCache{};
+  }
+#endif
+
   // Visible for testing.
   DescriptorPoolVK& GetDescriptorPool() const;
 
@@ -86,6 +103,9 @@ class CommandBufferVK final
 
   std::weak_ptr<const DeviceHolderVK> device_holder_;
   std::shared_ptr<TrackedObjectsVK> tracked_objects_;
+#if defined(FML_OS_OHOS)
+  bool image_read_failed_ = false;
+#endif
 
   CommandBufferVK(std::weak_ptr<const Context> context,
                   std::weak_ptr<const DeviceHolderVK> device_holder,

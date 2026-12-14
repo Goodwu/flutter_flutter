@@ -27,6 +27,9 @@
 #include "impeller/renderer/backend/vulkan/sampler_vk.h"
 #include "impeller/renderer/backend/vulkan/shared_object_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_vk.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 
 namespace impeller {
 
@@ -36,6 +39,15 @@ namespace impeller {
 //
 // See: impeller/entity/shaders/blending/framebuffer_blend.frag
 static constexpr size_t kMagicSubpassInputBinding = 64u;
+
+#if defined(FML_OS_OHOS)
+static void MarkResidencyRenderFailedIfActive(
+    const std::shared_ptr<CommandBufferVK>& /*command_buffer*/) {
+  if (ScopedImageResidencyRender::Get() != nullptr) {
+    ScopedImageResidencyRender::MarkFailed();
+  }
+}
+#endif
 
 static vk::ClearColorValue VKClearValueFromColor(Color color) {
   vk::ClearColorValue value;
@@ -142,11 +154,23 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
 
   const auto& vk_context = ContextVK::Cast(*context);
   command_buffer_vk_ = command_buffer_->GetCommandBuffer();
+#if defined(FML_OS_OHOS)
+  bool attachments_ready = true;
+  render_target_.IterateAllAttachments([&](const auto& attachment) -> bool {
+    attachments_ready = command_buffer_->Track(attachment.texture) &&
+                        command_buffer_->Track(attachment.resolve_texture);
+    return attachments_ready;
+  });
+  if (!attachments_ready) {
+    return;
+  }
+#else
   render_target_.IterateAllAttachments([&](const auto& attachment) -> bool {
     command_buffer_->Track(attachment.texture);
     command_buffer_->Track(attachment.resolve_texture);
     return true;
   });
+#endif
 
   FramebufferAndRenderPass frame_data;
   bool is_swapchain = false;
@@ -168,6 +192,9 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
                                     command_buffer_, is_swapchain);
   if (!render_pass_) {
     VALIDATION_LOG << "Could not create renderpass.";
+#if defined(FML_OS_OHOS)
+    MarkResidencyRenderFailedIfActive(command_buffer_);
+#endif
     is_valid_ = false;
     return;
   }
@@ -177,6 +204,9 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
                          : frame_data.framebuffer;
   if (!framebuffer) {
     VALIDATION_LOG << "Could not create framebuffer.";
+#if defined(FML_OS_OHOS)
+    MarkResidencyRenderFailedIfActive(command_buffer_);
+#endif
     is_valid_ = false;
     return;
   }
@@ -289,7 +319,12 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
 RenderPassVK::~RenderPassVK() = default;
 
 bool RenderPassVK::IsValid() const {
+#if defined(FML_OS_OHOS)
+  return is_valid_ &&
+         static_cast<const CommandBuffer&>(*command_buffer_).IsValid();
+#else
   return is_valid_;
+#endif
 }
 
 void RenderPassVK::OnSetLabel(std::string_view label) {
@@ -506,6 +541,11 @@ bool RenderPassVK::SetIndexBuffer(BufferView index_buffer,
 
 // |RenderPass|
 fml::Status RenderPassVK::Draw() {
+#if defined(FML_OS_OHOS)
+  if (!IsValid()) {
+    return fml::Status(fml::StatusCode::kCancelled, "Texture read failed.");
+  }
+#endif
   if (!pipeline_) {
     return fml::Status(fml::StatusCode::kCancelled,
                        "No valid pipeline is bound to the RenderPass.");
@@ -533,6 +573,9 @@ fml::Status RenderPassVK::Draw() {
         PipelineVK::Cast(*pipeline_)
             .CreateVariantForImmutableSamplers(immutable_sampler_);
     if (!pipeline_variant) {
+#if defined(FML_OS_OHOS)
+      MarkResidencyRenderFailedIfActive(command_buffer_);
+#endif
       return fml::Status(
           fml::StatusCode::kAborted,
           "Could not create pipeline variant with immutable sampler.");
@@ -547,6 +590,9 @@ fml::Status RenderPassVK::Draw() {
       pipeline_vk.GetDescriptorSetLayout(), pipeline_vk.GetPipelineKey(),
       context_vk);
   if (!descriptor_result.ok()) {
+#if defined(FML_OS_OHOS)
+    MarkResidencyRenderFailedIfActive(command_buffer_);
+#endif
     return fml::Status(fml::StatusCode::kAborted,
                        "Could not allocate descriptor sets.");
   }
@@ -685,12 +731,36 @@ bool RenderPassVK::BindResource(ShaderStage stage,
   if (!texture || !texture->IsValid() || !sampler) {
     return false;
   }
-  const TextureVK& texture_vk = TextureVK::Cast(*texture);
-  const SamplerVK& sampler_vk = SamplerVK::Cast(*sampler);
-
+#if defined(FML_OS_OHOS)
+  const auto* residency = ScopedImageResidencyRender::Get();
+  if (residency && residency->allow_placeholder) {
+    auto source = TextureVK::Cast(*texture).GetTextureSource();
+    const auto& try_acquire = source->GetTryAcquireReadCallback();
+    if (try_acquire && !command_buffer_->HasImageRead(source.get())) {
+      auto read = try_acquire(residency->redraw,
+                              ScopedImageResidencyRecovery::IsAllowed(),
+                              residency->target_id);
+      if (read) {
+        if (!command_buffer_->TrackWithRead(source, std::move(read))) {
+          return false;
+        }
+      } else {
+        texture = ContextVK::Cast(*context_).GetTransparentTexture();
+        if (!texture) {
+          command_buffer_->MarkImageReadFailed();
+          return false;
+        }
+        ScopedImageResidencyRecovery::MarkHiddenPlaceholderUsed();
+      }
+    }
+  }
+#endif
   if (!command_buffer_->Track(texture)) {
     return false;
   }
+
+  const TextureVK& texture_vk = TextureVK::Cast(*texture);
+  const SamplerVK& sampler_vk = SamplerVK::Cast(*sampler);
 
   if (!immutable_sampler_) {
     immutable_sampler_ = texture_vk.GetImmutableSamplerVariant(sampler_vk);
@@ -715,6 +785,11 @@ bool RenderPassVK::BindResource(ShaderStage stage,
 }
 
 bool RenderPassVK::OnEncodeCommands(const Context& context) const {
+#if defined(FML_OS_OHOS)
+  if (!IsValid()) {
+    return false;
+  }
+#endif
   command_buffer_->GetCommandBuffer().endRenderPass();
   return true;
 }

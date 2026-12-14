@@ -35,10 +35,9 @@ vk::Result QueueVK::Present(const vk::PresentInfoKHR& present_info) {
   return queue_.presentKHR(present_info);
 }
 
-void QueueVK::WaitIdle() const {
+vk::Result QueueVK::WaitIdle() const {
   Lock lock(queue_mutex_);
-  [[maybe_unused]] auto result = queue_.waitIdle();
-  return;
+  return queue_.waitIdle();
 }
 
 #ifdef FML_OS_OHOS
