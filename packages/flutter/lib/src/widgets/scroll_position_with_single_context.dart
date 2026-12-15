@@ -175,6 +175,7 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
 
   @override
   Future<void> animateTo(double to, {required Duration duration, required Curve curve}) {
+    isUserDrivenActivity = false;
     if (nearEqual(to, pixels, physics.toleranceFor(this).distance)) {
       // Skip the animation, go straight to the position as we are already close.
       jumpTo(to);
@@ -195,6 +196,10 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
 
   @override
   void jumpTo(double value) {
+    // Set this before goIdle() so that the didEndScroll() triggered by a
+    // mid-gesture jump stays paired with a previously reported
+    // user-driven start.
+    isUserDrivenActivity = false;
     goIdle();
     if (pixels != value) {
       final double oldPixels = pixels;
@@ -211,6 +216,7 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
     // If an update is made to pointer scrolling here, consider if the same
     // (or similar) change should be made in
     // _NestedScrollCoordinator.pointerScroll.
+    isUserDrivenActivity = false;
     if (delta == 0.0) {
       goBallistic(0.0);
       return;
@@ -239,6 +245,7 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
   @Deprecated('This will lead to bugs.')
   @override
   void jumpToWithoutSettling(double value) {
+    isUserDrivenActivity = false;
     goIdle();
     if (pixels != value) {
       final double oldPixels = pixels;
@@ -251,6 +258,14 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
 
   @override
   ScrollHoldController hold(VoidCallback holdCancelCallback) {
+    // Don't arm `isUserDrivenActivity` here: a pointer down that never
+    // becomes a drag (a tap) would leave the flag set, since the
+    // HoldScrollActivity -> IdleScrollActivity transition triggers neither
+    // didStartScroll nor didEndScroll (both activities report
+    // isScrolling == false), so the flag would never be disarmed.
+    // `drag()` arms the flag when an actual drag begins, and its bounce-back
+    // is reported/disarmed through the normal didStartScroll/didEndScroll
+    // lifecycle.
     final double previousVelocity = activity!.velocity;
     final holdActivity = HoldScrollActivity(delegate: this, onHoldCanceled: holdCancelCallback);
     beginActivity(holdActivity);
@@ -262,6 +277,7 @@ class ScrollPositionWithSingleContext extends ScrollPosition implements ScrollAc
 
   @override
   Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
+    isUserDrivenActivity = true;
     final drag = ScrollDragController(
       delegate: this,
       details: details,

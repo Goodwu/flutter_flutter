@@ -913,6 +913,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
   }
 
   Future<void> animateTo(double to, {required Duration duration, required Curve curve}) async {
+    clearUserDrivenScroll();
     final DrivenScrollActivity outerActivity = _outerPosition!.createDrivenScrollActivity(
       nestOffset(to, _outerPosition!),
       duration,
@@ -932,6 +933,9 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
   }
 
   void jumpTo(double to) {
+    // Clear the user-driven flag before goIdle() so that any didEndScroll()
+    // it triggers stays paired with a previously reported user-driven start.
+    clearUserDrivenScroll();
     goIdle();
     _outerPosition!.localJumpTo(nestOffset(to, _outerPosition!));
     for (final _NestedScrollPosition position in _innerPositions) {
@@ -944,6 +948,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
     // If an update is made to pointer scrolling here, consider if the same
     // (or similar) change should be made in
     // ScrollPositionWithSingleContext.pointerScroll.
+    clearUserDrivenScroll();
     if (delta == 0.0) {
       goBallistic(0.0);
       return;
@@ -1022,6 +1027,30 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
   double setPixels(double newPixels) {
     assert(false);
     return 0.0;
+  }
+
+  /// Marks [origin] as user-driven and clears the flag on every other
+  /// participating position, so that only the position that received the
+  /// gesture reports the scroll session to the platform (OHOS
+  /// `Scroll.Activity` reporting, see [ScrollPosition.didStartScroll]).
+  void markUserDrivenScroll({required _NestedScrollPosition origin}) {
+    void mark(_NestedScrollPosition position) {
+      position.userDrivenScroll = position == origin;
+    }
+
+    mark(_outerPosition!);
+    _innerPositions.forEach(mark);
+  }
+
+  /// Clears the user-driven flag on all participating positions before a
+  /// programmatic scroll starts, so it is not reported to the platform.
+  void clearUserDrivenScroll() {
+    void clear(_NestedScrollPosition position) {
+      position.userDrivenScroll = false;
+    }
+
+    clear(_outerPosition!);
+    _innerPositions.forEach(clear);
   }
 
   ScrollHoldController hold(VoidCallback holdCancelCallback) {
@@ -1475,13 +1504,32 @@ class _NestedScrollPosition extends ScrollPosition implements ScrollActivityDele
     );
   }
 
+  /// Whether this position's current activity is treated as user-driven
+  /// for platform scroll reporting.
+  ///
+  /// Only visible within this library; the coordinator uses it to keep the
+  /// OHOS `Scroll.Activity` reporting consistent across all participating
+  /// positions (see [ScrollPosition.isUserDrivenActivity]).
+  bool get userDrivenScroll => isUserDrivenActivity;
+  set userDrivenScroll(bool value) => isUserDrivenActivity = value;
+
   @override
   ScrollHoldController hold(VoidCallback holdCancelCallback) {
+    // Don't mark user-driven here: a pointer down that never becomes a drag
+    // (a tap) would leave the flag armed on the origin position without a
+    // scrolling transition to disarm it (HoldScrollActivity and the
+    // subsequent IdleScrollActivity both report isScrolling == false).
+    // `drag()` marks the origin when an actual drag begins, covering the
+    // drag and its bounce-back through the normal lifecycle.
     return coordinator.hold(holdCancelCallback);
   }
 
   @override
   Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
+    // Mark this position (the gesture origin) before the coordinator
+    // begins drag activities on all positions, so only this position
+    // reports the scroll session to the platform.
+    coordinator.markUserDrivenScroll(origin: this);
     return coordinator.drag(details, dragCancelCallback);
   }
 }

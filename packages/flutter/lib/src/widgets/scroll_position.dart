@@ -338,6 +338,15 @@ abstract class ScrollPosition extends ViewportOffset with ScrollMetrics {
     assert(other.activity != null);
     _activity = other.activity;
     other._activity = null;
+    // Preserve the user-driven state across position recreation so that an
+    // in-flight gesture keeps its platform scroll reporting pairing intact.
+    isUserDrivenActivity = other.isUserDrivenActivity;
+    _platformReportedScrollStart = other._platformReportedScrollStart;
+    // The state now belongs to this position; clear it on the old one so
+    // that its eventual dispose does not report a duplicate end for the
+    // interval this position continues to own.
+    other.isUserDrivenActivity = false;
+    other._platformReportedScrollStart = false;
     if (other.runtimeType != runtimeType) {
       activity!.resetActivity();
     }
@@ -1038,9 +1047,39 @@ abstract class ScrollPosition extends ViewportOffset with ScrollMetrics {
 
   // NOTIFICATION DISPATCH
 
+  /// Whether the current scroll activity was initiated by a user gesture
+  /// (a touch drag, or the ballistic momentum that follows it), as opposed
+  /// to a programmatic scroll started by [animateTo], [jumpTo] or
+  /// [pointerScroll].
+  ///
+  /// On OHOS this gates the `Scroll.type` and `Scroll.Activity` platform
+  /// channel reports so that only user-driven scrolling notifies the
+  /// platform. Programmatic scrolls — such as tab page switches driven by
+  /// `PageController.animateToPage` or timer-driven carousels — do not
+  /// report.
+  ///
+  /// Subclasses should set this to true in [drag] (when an actual drag
+  /// begins), and to false at the start of programmatic entry points,
+  /// before the new activity begins.
+  ///
+  /// Subclasses must NOT set this in [hold]: a pointer down that never
+  /// becomes a drag (a tap) would leave the flag armed, since the
+  /// `HoldScrollActivity` -> `IdleScrollActivity` transition triggers
+  /// neither [didStartScroll] nor [didEndScroll] (both activities report
+  /// `isScrolling == false`), so the flag would never be disarmed and a
+  /// later layout-driven ballistic settle would be misreported as
+  /// user-driven scrolling.
+  @protected
+  bool isUserDrivenActivity = false;
+
+  /// Whether a scroll start has been reported to the platform (OHOS only)
+  /// for the current scrolling session, so that the `Scroll.Activity` end
+  /// report stays paired with its start report.
+  bool _platformReportedScrollStart = false;
+
   /// Called by [beginActivity] to report when an activity has started.
   void didStartScroll() {
-    if (defaultTargetPlatform == TargetPlatform.ohos) {
+    if (defaultTargetPlatform == TargetPlatform.ohos && isUserDrivenActivity) {
       final scrollType = '$runtimeType';
 
       /// Report the type of the scrolling component.
@@ -1050,6 +1089,7 @@ abstract class ScrollPosition extends ViewportOffset with ScrollMetrics {
       /// Report the behavior of scrolling components.
       /// The optional values for Scroll.Activity include [start] and [end].
       SystemChannels.platform.invokeMethod('Scroll.Activity', 'start');
+      _platformReportedScrollStart = true;
     }
 
     activity!.dispatchScrollStartNotification(copyWith(), context.notificationContext);
@@ -1070,9 +1110,14 @@ abstract class ScrollPosition extends ViewportOffset with ScrollMetrics {
       saveScrollOffset();
     }
 
-    if (defaultTargetPlatform == TargetPlatform.ohos) {
+    if (defaultTargetPlatform == TargetPlatform.ohos && _platformReportedScrollStart) {
+      _platformReportedScrollStart = false;
       SystemChannels.platform.invokeMethod('Scroll.Activity', 'end');
     }
+    // Disarm once a scrolling session ends so that a later activity started
+    // without a fresh gesture entry point (e.g. a ballistic settle after a
+    // layout change) is not misreported as user-driven scrolling.
+    isUserDrivenActivity = false;
   }
 
   /// Called by [setPixels] to report overscroll when an attempt is made to
@@ -1128,6 +1173,14 @@ abstract class ScrollPosition extends ViewportOffset with ScrollMetrics {
 
   @override
   void dispose() {
+    // Flush an open platform scrolling interval (OHOS only) so it cannot
+    // leak past the lifetime of this position, e.g. when the page is
+    // popped mid-scroll. Positions that were absorbed have already handed
+    // the interval over to their successor, so this is a no-op for them.
+    if (defaultTargetPlatform == TargetPlatform.ohos && _platformReportedScrollStart) {
+      _platformReportedScrollStart = false;
+      SystemChannels.platform.invokeMethod('Scroll.Activity', 'end');
+    }
     activity?.dispose(); // it will be null if it got absorbed by another ScrollPosition
     _activity = null;
     isScrollingNotifier.dispose();
