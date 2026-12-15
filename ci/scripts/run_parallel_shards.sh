@@ -21,6 +21,9 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FLUTTER_ROOT="$SCRIPT_DIR/../.."
 
+# shellcheck source=coverage_report.sh
+source "$SCRIPT_DIR/coverage_report.sh"
+
 # Standalone-debugging guard: fail fast when the gate-injected WORK_DIR is
 # missing — PUB_CACHE, LOG_DIR and the changed-files repo path below all
 # derive from it, and an unset WORK_DIR would otherwise resolve those paths
@@ -98,6 +101,13 @@ if should_skip_dart_shards "$CHANGED_FILES"; then
     echo "  RESULT: SKIPPED (engine-only change, Dart shard inputs unchanged)"
     echo "=========================================="
     exit 0
+fi
+
+# Engine-only skips do not create a coverage run or leave a running status.
+initialize_coverage_run
+COVERAGE_INIT_RC=$?
+if [ "$COVERAGE_INIT_RC" -ne 0 ]; then
+    coverage_error "Coverage initialization failed; tests will continue without report publication"
 fi
 
 # --- Concurrent shard pool size ---
@@ -199,19 +209,19 @@ WAVE2_MARK="wave2"
 WAVE2_DELAY=180
 
 SHARD_QUEUE=(
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=1_3|--coverage --coverage-path=coverage/lcov_libraries_1_3.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=2_3|--coverage --coverage-path=coverage/lcov_libraries_2_3.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=3_3|--coverage --coverage-path=coverage/lcov_libraries_3_3.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=1_4|--coverage --coverage-path=coverage/lcov_libraries_non_material_1_4.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=2_4|--coverage --coverage-path=coverage/lcov_libraries_non_material_2_4.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=3_4|--coverage --coverage-path=coverage/lcov_libraries_non_material_3_4.info"
-    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=4_4|--coverage --coverage-path=coverage/lcov_libraries_non_material_4_4.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=1_6|--coverage --coverage-path=coverage/lcov_widgets_1_6.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=2_6|--coverage --coverage-path=coverage/lcov_widgets_2_6.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=3_6|--coverage --coverage-path=coverage/lcov_widgets_3_6.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=4_6|--coverage --coverage-path=coverage/lcov_widgets_4_6.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=5_6|--coverage --coverage-path=coverage/lcov_widgets_5_6.info"
-    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=6_6|--coverage --coverage-path=coverage/lcov_widgets_6_6.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=1_3|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_1_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=2_3|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_2_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=3_3|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_3_3.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=1_4|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_non_material_1_4.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=2_4|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_non_material_2_4.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=3_4|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_non_material_3_4.info"
+    "framework_tests|libraries|OHOS_LIBRARIES_SUBSHARD=non_material OHOS_NON_MATERIAL_SUBSHARD=4_4|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_libraries_non_material_4_4.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=1_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_1_6.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=2_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_2_6.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=3_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_3_6.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=4_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_4_6.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=5_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_5_6.info"
+    "framework_tests|widgets|OHOS_WIDGETS_SUBSHARD=6_6|--coverage --branch-coverage --coverage-path=coverage/ci_$COVERAGE_RUN_ID/input/lcov_widgets_6_6.info"
     "$WAVE2_MARK"
     "tool_tests_commands|"
     "framework_tests|misc|"
@@ -333,66 +343,13 @@ for label in "${!SHARD_PIDS[@]}"; do
     fi
 done
 
-# --- Merge sharded coverage data & generate HTML report ---
-
-# Ensure lcov (provides lcov + genhtml) is available; install if missing.
-ensure_lcov() {
-    if command -v genhtml >/dev/null 2>&1 && command -v lcov >/dev/null 2>&1; then
-        return 0
-    fi
-    echo "[$(date +%H:%M:%S)] lcov not found, attempting installation..."
-    if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq 2>/dev/null || true
-        apt-get install -y lcov
-    else
-        echo "[$(date +%H:%M:%S)] WARN: apt-get not available, cannot install lcov"
-        return 1
-    fi
-}
-
-COVERAGE_DIR="$FLUTTER_ROOT/packages/flutter/coverage"
-LCOV_FILES=()
-if [ -d "$COVERAGE_DIR" ]; then
-    for f in "$COVERAGE_DIR"/lcov_*.info; do
-        [ -f "$f" ] && LCOV_FILES+=("$f")
-    done
-fi
-
-if [ ${#LCOV_FILES[@]} -gt 0 ]; then
-    mkdir -p "$LOG_DIR/reports"
-    MERGED_LCOV="$COVERAGE_DIR/lcov.info"
-    ensure_lcov
-    if command -v lcov >/dev/null 2>&1; then
-        lcov_args=()
-        for f in "${LCOV_FILES[@]}"; do
-            lcov_args+=(--add-tracefile "$f")
-        done
-        lcov "${lcov_args[@]}" --output-file "$MERGED_LCOV" 2>/dev/null \
-            || cat "${LCOV_FILES[@]}" > "$MERGED_LCOV"
-    else
-        cat "${LCOV_FILES[@]}" > "$MERGED_LCOV"
-    fi
-    cp "$MERGED_LCOV" "$LOG_DIR/reports/lcov.info"
-    echo "[$(date +%H:%M:%S)] Coverage: merged ${#LCOV_FILES[@]} file(s) -> $LOG_DIR/reports/lcov.info"
-
-    # Generate HTML report
-    HTML_REPORT_DIR="$LOG_DIR/reports/coverage_html"
-    if command -v genhtml >/dev/null 2>&1; then
-        genhtml "$MERGED_LCOV" -o "$HTML_REPORT_DIR" \
-            --no-branch-coverage --ignore-errors source --no-source \
-            2>/dev/null && echo "[$(date +%H:%M:%S)] Coverage: HTML report -> $HTML_REPORT_DIR/index.html" \
-            || echo "[$(date +%H:%M:%S)] WARN: genhtml failed"
-    else
-        echo "[$(date +%H:%M:%S)] WARN: genhtml not available, skipping HTML report"
-    fi
-else
-    echo "[$(date +%H:%M:%S)] Coverage: no shard lcov files found"
-fi
+run_coverage_report
 
 # --- Summary ---
 
 TOTAL_SHARDS=$((${#PASSED_SHARDS[@]} + ${#FAILED_SHARDS[@]}))
 
+echo "  Coverage status: $COVERAGE_STATUS${COVERAGE_MESSAGE:+ - $COVERAGE_MESSAGE}"
 echo ""
 echo "=========================================="
 echo "  Parallel Shard Test Summary"
