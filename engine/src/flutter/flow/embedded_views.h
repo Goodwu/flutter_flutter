@@ -32,6 +32,8 @@ class GrDirectContext;
 
 namespace flutter {
 
+class Surface;
+
 enum class MutatorType {
   kClipRect,
   kClipRRect,
@@ -436,6 +438,17 @@ class ExternalViewEmbedder {
   ExternalViewEmbedder() = default;
 
   virtual ~ExternalViewEmbedder() = default;
+
+  // Routes rasterization and submission through the surfaces for each view.
+  virtual bool UsesDirectViewSurfaces() const { return false; }
+
+  // Returns the registered render surface for the requested view.
+  virtual Surface* GetViewSurface(int64_t view_id) const { return nullptr; }
+
+  // Called for a registered direct-view surface before damage checks and frame
+  // acquisition. Size notifications must also run on frames with empty damage
+  // or failed acquisition so sized-to-content windows can resize.
+  virtual void PrepareDirectViewFrame(int64_t view_id, DlISize frame_size) {}
 
   // Deallocate the resources for displaying a view.
   //

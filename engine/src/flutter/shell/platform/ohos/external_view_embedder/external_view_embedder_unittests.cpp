@@ -2066,197 +2066,75 @@ TEST(OhosEmbedderRootSurfaceTest, GetAiksContextLazilyCreatedAndMemoized) {
 // OHOSWindowingViewEmbedder
 // ---------------------------------------------------------------------------
 
-TEST(OHOSWindowingViewEmbedderTest, GetRootCanvasTracksPendingBuilder) {
+namespace {
+
+constexpr int64_t kPrimaryViewId = 0;
+constexpr int64_t kSecondaryViewId = 7;
+constexpr int64_t kNonSizedViewId = 9;
+constexpr DlISize kInitialViewSize(300, 200);
+constexpr DlISize kUpdatedViewSize(320, 210);
+constexpr DlISize kLargerViewSize(500, 400);
+
+}  // namespace
+
+TEST(OHOSWindowingViewEmbedderTest, RoutesRegisteredViewSurfaces) {
   OHOSWindowingViewEmbedder embedder;
-  // No frame in flight yet.
+  EXPECT_TRUE(embedder.UsesDirectViewSurfaces());
   EXPECT_EQ(embedder.GetRootCanvas(), nullptr);
 
-  embedder.PrepareFlutterView(DlISize(300, 200), /*device_pixel_ratio=*/2.0);
-  EXPECT_NE(embedder.GetRootCanvas(), nullptr);
+  auto primary = std::make_unique<NiceMock<SurfaceMock>>();
+  auto* primary_surface = primary.get();
+  embedder.RegisterViewSurface(kPrimaryViewId, std::move(primary));
+  embedder.RegisterViewSurface(kSecondaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
+  auto replacement = std::make_unique<NiceMock<SurfaceMock>>();
+  auto* replacement_surface = replacement.get();
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(replacement));
+  EXPECT_EQ(embedder.GetViewSurface(kPrimaryViewId), primary_surface);
+  EXPECT_EQ(embedder.GetViewSurface(kSecondaryViewId), replacement_surface);
 
-  embedder.CancelFrame();
-  EXPECT_EQ(embedder.GetRootCanvas(), nullptr);
+  embedder.RegisterViewSurface(kSecondaryViewId, nullptr);
+  EXPECT_EQ(embedder.GetViewSurface(kSecondaryViewId), nullptr);
+  EXPECT_EQ(embedder.GetViewSurface(kPrimaryViewId), primary_surface);
 }
 
-TEST(OHOSWindowingViewEmbedderTest, BeginFrameResetsPendingState) {
+TEST(OHOSWindowingViewEmbedderTest, DropsSurfacesOverViewLifecycle) {
   OHOSWindowingViewEmbedder embedder;
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  EXPECT_NE(embedder.GetRootCanvas(), nullptr);
+  embedder.RegisterViewSurface(kPrimaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
+  embedder.RegisterViewSurface(kSecondaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
+  embedder.UnregisterViewSurface(kSecondaryViewId);
+  EXPECT_EQ(embedder.GetViewSurface(kSecondaryViewId), nullptr);
+  embedder.CollectView(kPrimaryViewId);
+  EXPECT_EQ(embedder.GetViewSurface(kPrimaryViewId), nullptr);
 
-  fml::RefPtr<fml::RasterThreadMerger> null_merger;
-  embedder.BeginFrame(nullptr, null_merger);
-  EXPECT_EQ(embedder.GetRootCanvas(), nullptr);
-
-  // A new frame after BeginFrame starts fresh.
-  embedder.PrepareFlutterView(DlISize(640, 480), 1.0);
-  EXPECT_NE(embedder.GetRootCanvas(), nullptr);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, EndFrameClearsPendingBuilder) {
-  OHOSWindowingViewEmbedder embedder;
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  EXPECT_NE(embedder.GetRootCanvas(), nullptr);
-
-  fml::RefPtr<fml::RasterThreadMerger> null_merger;
-  embedder.EndFrame(/*should_resubmit_frame=*/false, null_merger);
-  EXPECT_EQ(embedder.GetRootCanvas(), nullptr);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, RegisterViewSurfaceReplacesExisting) {
-  OHOSWindowingViewEmbedder embedder;
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-
-  auto first = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*first, AcquireFrame(_)).Times(0);
-  embedder.RegisterViewSurface(7, std::move(first));
-
-  // Re-registering the same view replaces the old surface: the new one is
-  // what SubmitFlutterView sees.
-  auto second = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*second, AcquireFrame(DlISize(300, 200)))
-      .Times(1)
-      .WillOnce(Return(ByMove(std::unique_ptr<SurfaceFrame>())));
-  embedder.RegisterViewSurface(7, std::move(second));
-
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(7, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, RegisterNullSurfaceUnregisters) {
-  OHOSWindowingViewEmbedder embedder;
-  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  embedder.RegisterViewSurface(7, std::move(surface));
-  embedder.RegisterViewSurface(7, nullptr);  // unregister
-
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(7, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  // No surface registered: the token frame is dropped without acquiring.
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, UnregisterAndCollectDropSurface) {
-  OHOSWindowingViewEmbedder embedder;
-
-  for (int64_t view : {1, 2}) {
-    auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-    embedder.RegisterViewSurface(view, std::move(surface));
-  }
-
-  embedder.UnregisterViewSurface(1);
-  embedder.CollectView(2);
-
-  // Both dropped: submitting either view hits the unknown-surface path.
-  bool submitted = false;
-  embedder.SubmitFlutterView(1, nullptr, nullptr, MakeTestFrame(&submitted));
-  EXPECT_TRUE(submitted);
-  submitted = false;
-  embedder.SubmitFlutterView(2, nullptr, nullptr, MakeTestFrame(&submitted));
-  EXPECT_TRUE(submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, SubmitWithoutRegisteredSurface) {
-  OHOSWindowingViewEmbedder embedder;
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(42, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, SubmitWithoutPendingRecording) {
-  OHOSWindowingViewEmbedder embedder;
-  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  // The surface must NOT be acquired: the frame is dropped at the missing
-  // recording check.
-  EXPECT_CALL(*surface, AcquireFrame(_)).Times(0);
-  embedder.RegisterViewSurface(7, std::move(surface));
-
-  // Prepare then cancel -> no pending builder at submit time.
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.CancelFrame();
-
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(7, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, SubmitWhenFrameUnavailable) {
-  OHOSWindowingViewEmbedder embedder;
-  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface, AcquireFrame(DlISize(300, 200)))
-      .Times(1)
-      .WillOnce(Return(ByMove(std::unique_ptr<SurfaceFrame>())));
-  embedder.RegisterViewSurface(7, std::move(surface));
-
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(7, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest,
-     SubmitReplaysRecordingAndCarriesSubmitInfo) {
-  OHOSWindowingViewEmbedder embedder;
-  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  bool view_submitted = false;
-  SurfaceFrame::SubmitInfo view_info;
-  EXPECT_CALL(*surface, AcquireFrame(DlISize(300, 200)))
-      .Times(1)
-      .WillOnce(Return(ByMove(MakeTestFrame(&view_submitted, &view_info))));
-  embedder.RegisterViewSurface(7, std::move(surface));
-
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  ASSERT_NE(embedder.GetRootCanvas(), nullptr);
-  // Record something into the pending builder so the replay is observable.
-  embedder.GetRootCanvas()->DrawRect(DlRect::MakeLTRB(0, 0, 10, 10), DlPaint());
-
-  // Token frame carries presentation/damage info to be forwarded.
-  bool token_submitted = false;
-  auto token = MakeTestFrame(&token_submitted);
-  SurfaceFrame::SubmitInfo token_info;
-  token_info.frame_damage = DlIRect::MakeLTRB(1, 2, 3, 4);
-  token->set_submit_info(token_info);
-
-  embedder.SubmitFlutterView(7, nullptr, nullptr, std::move(token));
-
-  // The per-view frame was submitted with the token's submit-info carried over.
-  EXPECT_TRUE(view_submitted);
-  ASSERT_TRUE(view_info.frame_damage.has_value());
-  EXPECT_EQ(view_info.frame_damage.value(), DlIRect::MakeLTRB(1, 2, 3, 4));
-  // The token root frame is submitted too (no-op submit).
-  EXPECT_TRUE(token_submitted);
-}
-
-TEST(OHOSWindowingViewEmbedderTest, TeardownClearsSurfacesAndRecording) {
-  OHOSWindowingViewEmbedder embedder;
-  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  embedder.RegisterViewSurface(7, std::move(surface));
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  ASSERT_NE(embedder.GetRootCanvas(), nullptr);
-
+  embedder.RegisterViewSurface(kPrimaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
+  embedder.RegisterViewSurface(kSecondaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
   embedder.Teardown();
-  EXPECT_EQ(embedder.GetRootCanvas(), nullptr);
-
-  // The view surface is gone: submit hits the unknown-surface path.
-  bool token_submitted = false;
-  embedder.SubmitFlutterView(7, nullptr, nullptr,
-                             MakeTestFrame(&token_submitted));
-  EXPECT_TRUE(token_submitted);
+  EXPECT_EQ(embedder.GetViewSurface(kPrimaryViewId), nullptr);
+  EXPECT_EQ(embedder.GetViewSurface(kSecondaryViewId), nullptr);
 }
 
-// The base-class no-op overrides should be callable (pure Flutter windows:
-// no embedded platform views).
-TEST(OHOSWindowingViewEmbedderTest, EmbeddedViewOverridesAreNoOps) {
+TEST(OHOSWindowingViewEmbedderTest, SubmitsSuppliedFrame) {
   OHOSWindowingViewEmbedder embedder;
-  embedder.PrerollCompositeEmbeddedView(1, nullptr);
-  EXPECT_EQ(embedder.CompositeEmbeddedView(1), nullptr);
+  auto surface = std::make_unique<NiceMock<SurfaceMock>>();
+  EXPECT_CALL(*surface, AcquireFrame(_)).Times(0);
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(surface));
+
+  bool submitted = false;
+  SurfaceFrame::SubmitInfo submitted_info;
+  auto frame = MakeTestFrame(&submitted, &submitted_info);
+  SurfaceFrame::SubmitInfo info;
+  const DlIRect frame_damage = DlIRect::MakeSize(kInitialViewSize);
+  info.frame_damage = frame_damage;
+  frame->set_submit_info(info);
+  embedder.SubmitFlutterView(kSecondaryViewId, nullptr, nullptr,
+                             std::move(frame));
+  EXPECT_TRUE(submitted);
+  EXPECT_EQ(submitted_info.frame_damage, info.frame_damage);
 }
 
 // ---------------------------------------------------------------------------
@@ -2282,34 +2160,25 @@ TEST(OHOSWindowingViewEmbedderTest, SizedToContentViewReportsSizeOnlyOnChange) {
       });
 
   auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface, AcquireFrame(_))
-      .Times(3)
-      // InvokeWithoutArgs: a fresh frame per call (Return(ByMove) would be
-      // moved-from after the first invocation).
-      .WillRepeatedly(::testing::InvokeWithoutArgs(
-          []() { return MakeTestFrame(nullptr); }));
-  embedder.RegisterViewSurface(7, std::move(surface));
-  embedder.SetViewSizedToContent(7, true);
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(surface));
+  embedder.SetViewSizedToContent(kSecondaryViewId, true);
 
   // Frame 1: 300x200 — first report.
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
-  EXPECT_EQ(reported.view_id, 7);
-  EXPECT_EQ(reported.width, 300);
-  EXPECT_EQ(reported.height, 200);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reported.view_id, kSecondaryViewId);
+  EXPECT_EQ(reported.width, kInitialViewSize.width);
+  EXPECT_EQ(reported.height, kInitialViewSize.height);
 
   // Frame 2: same size — deduped, no report.
   reported = {};
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
   EXPECT_EQ(reported.view_id, -1);
 
   // Frame 3: content grew — reported again.
-  embedder.PrepareFlutterView(DlISize(320, 210), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
-  EXPECT_EQ(reported.view_id, 7);
-  EXPECT_EQ(reported.width, 320);
-  EXPECT_EQ(reported.height, 210);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kUpdatedViewSize);
+  EXPECT_EQ(reported.view_id, kSecondaryViewId);
+  EXPECT_EQ(reported.width, kUpdatedViewSize.width);
+  EXPECT_EQ(reported.height, kUpdatedViewSize.height);
 }
 
 TEST(OHOSWindowingViewEmbedderTest, NonSizedToContentViewNeverReports) {
@@ -2320,17 +2189,11 @@ TEST(OHOSWindowingViewEmbedderTest, NonSizedToContentViewNeverReports) {
       });
 
   auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface, AcquireFrame(_))
-      .Times(2)
-      .WillRepeatedly(::testing::InvokeWithoutArgs(
-          []() { return MakeTestFrame(nullptr); }));
-  embedder.RegisterViewSurface(9, std::move(surface));
+  embedder.RegisterViewSurface(kNonSizedViewId, std::move(surface));
   // NOT marked sized-to-content (regular/dialog parity): silent.
 
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(9, nullptr, nullptr, MakeTestFrame(nullptr));
-  embedder.PrepareFlutterView(DlISize(500, 400), 1.0);
-  embedder.SubmitFlutterView(9, nullptr, nullptr, MakeTestFrame(nullptr));
+  embedder.PrepareDirectViewFrame(kNonSizedViewId, kInitialViewSize);
+  embedder.PrepareDirectViewFrame(kNonSizedViewId, kLargerViewSize);
   EXPECT_EQ(reported.view_id, -1);
 }
 
@@ -2343,42 +2206,50 @@ TEST(OHOSWindowingViewEmbedderTest,
       });
 
   auto surface = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface, AcquireFrame(_))
-      .Times(1)
-      .WillOnce(::testing::InvokeWithoutArgs(
-          []() { return MakeTestFrame(nullptr); }));
-  embedder.RegisterViewSurface(7, std::move(surface));
-  embedder.SetViewSizedToContent(7, true);
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
-  EXPECT_EQ(reported.view_id, 7);
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(surface));
+  embedder.SetViewSizedToContent(kSecondaryViewId, true);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reported.view_id, kSecondaryViewId);
 
   // Unregister drops the last-size memory: the next submit re-reports even
   // at the same size (fresh surface, win32 parity).
   reported = {};
-  embedder.UnregisterViewSurface(7);
+  embedder.UnregisterViewSurface(kSecondaryViewId);
   auto surface2 = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface2, AcquireFrame(_))
-      .Times(1)
-      .WillOnce(::testing::InvokeWithoutArgs(
-          []() { return MakeTestFrame(nullptr); }));
-  embedder.RegisterViewSurface(7, std::move(surface2));
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
-  EXPECT_EQ(reported.view_id, 7);
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(surface2));
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reported.view_id, kSecondaryViewId);
 
   // CollectView drops BOTH the flag and the memory.
   reported = {};
-  embedder.CollectView(7);
+  embedder.CollectView(kSecondaryViewId);
   auto surface3 = std::make_unique<NiceMock<SurfaceMock>>();
-  EXPECT_CALL(*surface3, AcquireFrame(_))
-      .Times(1)
-      .WillOnce(::testing::InvokeWithoutArgs(
-          []() { return MakeTestFrame(nullptr); }));
-  embedder.RegisterViewSurface(7, std::move(surface3));
-  embedder.PrepareFlutterView(DlISize(300, 200), 1.0);
-  embedder.SubmitFlutterView(7, nullptr, nullptr, MakeTestFrame(nullptr));
+  embedder.RegisterViewSurface(kSecondaryViewId, std::move(surface3));
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
   EXPECT_EQ(reported.view_id, -1);
+}
+
+TEST(OHOSWindowingViewEmbedderTest,
+     MissingSurfaceAndDisabledSizingDoNotReport) {
+  int reports = 0;
+  OHOSWindowingViewEmbedder embedder(
+      [&reports](int64_t, double, double) { ++reports; });
+  embedder.SetViewSizedToContent(kSecondaryViewId, true);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reports, 0);
+  embedder.RegisterViewSurface(kSecondaryViewId,
+                               std::make_unique<NiceMock<SurfaceMock>>());
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reports, 1);
+  embedder.SetViewSizedToContent(kSecondaryViewId, false);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kUpdatedViewSize);
+  EXPECT_EQ(reports, 1);
+  embedder.SetViewSizedToContent(kSecondaryViewId, true);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kInitialViewSize);
+  EXPECT_EQ(reports, 2);
+  embedder.RegisterViewSurface(kSecondaryViewId, nullptr);
+  embedder.PrepareDirectViewFrame(kSecondaryViewId, kUpdatedViewSize);
+  EXPECT_EQ(reports, 2);
 }
 
 }  // namespace testing

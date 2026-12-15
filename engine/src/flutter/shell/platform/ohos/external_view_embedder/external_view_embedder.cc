@@ -1023,97 +1023,37 @@ void OHOSWindowingViewEmbedder::CollectView(int64_t view_id) {
   last_reported_frame_size_.erase(view_id);
 }
 
+Surface* OHOSWindowingViewEmbedder::GetViewSurface(int64_t view_id) const {
+  auto it = view_surfaces_.find(view_id);
+  return it == view_surfaces_.end() ? nullptr : it->second.get();
+}
+
 DlCanvas* OHOSWindowingViewEmbedder::GetRootCanvas() {
-  return pending_builder_ ? pending_builder_.get() : nullptr;
+  return nullptr;
 }
 
-void OHOSWindowingViewEmbedder::CancelFrame() {
-  pending_builder_ = nullptr;
-}
-
-void OHOSWindowingViewEmbedder::BeginFrame(
-    GrDirectContext* context,
-    const fml::RefPtr<fml::RasterThreadMerger>& raster_thread_merger) {
-  pending_builder_ = nullptr;
-  pending_size_ = {0, 0};
-}
-
-void OHOSWindowingViewEmbedder::PrepareFlutterView(DlISize frame_size,
-                                                   double device_pixel_ratio) {
-  // One recording per view, spanning PrepareFlutterView..SubmitFlutterView.
-  pending_size_ = frame_size;
-  // The layer tree performs branch culling, so no rtree is needed.
-  pending_builder_ = std::make_unique<DisplayListBuilder>(
-      DlRect::MakeSize(frame_size), /*prepare_rtree=*/false);
-}
-
-void OHOSWindowingViewEmbedder::SubmitFlutterView(
-    int64_t flutter_view_id,
-    GrDirectContext* context,
-    const std::shared_ptr<impeller::AiksContext>& aiks_context,
-    std::unique_ptr<SurfaceFrame> frame) {
-  TRACE_EVENT0("flutter", "OHOSWindowingViewEmbedder::SubmitFlutterView");
-
-  auto it = view_surfaces_.find(flutter_view_id);
-  if (it == view_surfaces_.end()) {
-    FML_DLOG(INFO) << "SubmitFlutterView: view " << flutter_view_id
-                   << " has no registered surface yet; skipping frame.";
-    frame->Submit();
-    return;
-  }
-
-  if (!pending_builder_) {
-    FML_DLOG(WARNING) << "SubmitFlutterView: no pending recording for view "
-                      << flutter_view_id << "; skipping frame.";
-    frame->Submit();
-    return;
-  }
-
-  // Sized-to-content content-size report (win32 OnFrameGenerated ->
-  // DidUpdateViewSize parity): pending_size_ IS this view's Dart content
-  // size for the frame. Fires BEFORE the present attempts, like win32 —
-  // reporting after would deadlock at the birth size if AcquireFrame keeps
-  // failing at the grown size (no report => no window resize => no bigger
-  // surface ever). Only fires on change; win32 dedups in
-  // HostWindowTooltip::DidUpdateViewSize.
-  if (on_did_update_view_size_ &&
-      sized_to_content_views_.count(flutter_view_id) == 1) {
-    auto& last = last_reported_frame_size_[flutter_view_id];
-    if (last.first != pending_size_.width ||
-        last.second != pending_size_.height) {
-      last = {pending_size_.width, pending_size_.height};
-      on_did_update_view_size_(flutter_view_id, pending_size_.width,
-                               pending_size_.height);
+void OHOSWindowingViewEmbedder::PrepareDirectViewFrame(int64_t view_id,
+                                                       DlISize frame_size) {
+  // Report before acquisition, even when the frame has no damage or the
+  // surface cannot yet accommodate the content size. Resizing needs this
+  // notification to make a larger surface available.
+  if (GetViewSurface(view_id) && on_did_update_view_size_ &&
+      sized_to_content_views_.contains(view_id)) {
+    auto& last = last_reported_frame_size_[view_id];
+    if (last.first != frame_size.width || last.second != frame_size.height) {
+      last = {frame_size.width, frame_size.height};
+      on_did_update_view_size_(view_id, frame_size.width, frame_size.height);
     }
   }
-
-  // Replay the recording onto the view's real frame and submit.
-  auto view_frame = it->second->AcquireFrame(pending_size_);
-  if (!view_frame) {
-    FML_DLOG(INFO) << "SubmitFlutterView: no frame available for view "
-                   << flutter_view_id << "; skipping.";
-    frame->Submit();
-    return;
-  }
-  view_frame->Canvas()->DrawDisplayList(pending_builder_->Build());
-  // Carry the submit info (presentation time, damage) from the token root
-  // frame so the per-window present path sees it.
-  view_frame->set_submit_info(frame->submit_info());
-  view_frame->Submit();
-
-  // The root frame is a no-op token (see AcquireFrame above).
-  frame->Submit();
-}
-
-void OHOSWindowingViewEmbedder::EndFrame(
-    bool should_resubmit_frame,
-    const fml::RefPtr<fml::RasterThreadMerger>& raster_thread_merger) {
-  pending_builder_ = nullptr;
 }
 
 void OHOSWindowingViewEmbedder::Teardown() {
+  // Full reset, same granularity as CollectView: leftover sized-to-content
+  // marks would misclassify re-registered views, and leftover reported
+  // sizes would let the dedup filter swallow a new view's first report.
   view_surfaces_.clear();
-  pending_builder_ = nullptr;
+  sized_to_content_views_.clear();
+  last_reported_frame_size_.clear();
 }
 
 }  // namespace flutter
