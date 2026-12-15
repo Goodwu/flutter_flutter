@@ -1384,6 +1384,26 @@ export class FlutterView implements HostVisibilityProvider {
   }
 
   /**
+   * Releases the inspector tree getter before ArkUI disposes this view's XComponent node.
+   * Registering takes a native reference on the host node (the ArkUI node handle), so it has to
+   * be released from a hook that runs before node disposal (the hosting component's
+   * `aboutToDisappear`); the native side also disposes the handle, which is what lets ArkUI
+   * destroy the node. Waiting for `onSurfaceDestroyed` deadlocks: that callback only fires once
+   * the node is destroyed, which the handle reference prevents. `onSurfaceDestroyed` still
+   * releases as an idempotent fallback.
+   *
+   * @param surfaceLifecycleToken - Optional token returned by `onSurfaceCreated` for the current
+   *                                surface instance. When provided and stale, the call is ignored so
+   *                                a disappearing page cannot release a replacement XComponent.
+   */
+  releaseInspectorTreeGetter(surfaceLifecycleToken?: number): void {
+    if (surfaceLifecycleToken != undefined && surfaceLifecycleToken != this.activeSurfaceLifecycleToken) {
+      return;
+    }
+    this.unregisterInspectorTreeGetter();
+  }
+
+  /**
    * Registers the inspector tree getter with ArkUI (systems >= 26.1.0) so the
    * Flutter semantics tree is merged into DevEco Inspector / getInspectorTree()
    * output. Below 26.1.0 the native side logs one warning and inspector
@@ -1408,7 +1428,8 @@ export class FlutterView implements HostVisibilityProvider {
 
   /**
    * Unregisters the inspector tree getter registered by
-   * {@link registerInspectorTreeGetter}. Called from the XComponent onDestroy path.
+   * {@link registerInspectorTreeGetter}. Called from {@link releaseInspectorTreeGetter} and,
+   * as an idempotent fallback, from the XComponent onDestroy path.
    */
   private unregisterInspectorTreeGetter(): void {
     if (this.inspectorFrameNode === undefined) {

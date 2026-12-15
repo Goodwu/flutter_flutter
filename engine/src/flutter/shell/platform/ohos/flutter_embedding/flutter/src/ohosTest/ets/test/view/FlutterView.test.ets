@@ -1371,6 +1371,35 @@ export default function flutterViewTest() {
         cleanupLifecycleView(view);
       }
     });
+
+    it('releases the inspector getter by token ahead of onSurfaceDestroyed', Level.LEVEL1, () => {
+      const view: FlutterView = makeView('surface_lifecycle_release_view');
+      const engine: LifecycleEngine = new LifecycleEngine();
+      const anyView: Any = prepareLifecycleView(view, true);
+      anyView.flutterEngine = engine;
+      try {
+        const token: number = view.onSurfaceCreated();
+        expect(engine.napi.registerInspectorCalls).assertEqual(1);
+        expect(anyView.inspectorFrameNode === undefined).assertFalse();
+
+        // A stale token from a replaced surface must not release the current registration.
+        view.releaseInspectorTreeGetter(token - 1);
+        expect(engine.napi.unregisterInspectorCalls).assertEqual(0);
+        expect(anyView.inspectorFrameNode === undefined).assertFalse();
+
+        // The hosting page's aboutToDisappear runs before the XComponent is disposed.
+        view.releaseInspectorTreeGetter(token);
+        expect(engine.napi.unregisterInspectorCalls).assertEqual(1);
+        expect(anyView.inspectorFrameNode === undefined).assertTrue();
+
+        // The later XComponent onDestroy fallback finds nothing left to release.
+        view.onSurfaceDestroyed(token);
+        expect(engine.napi.unregisterInspectorCalls).assertEqual(1);
+        expect(engine.napi.detachCalls).assertEqual(1);
+      } finally {
+        cleanupLifecycleView(view);
+      }
+    });
   });
 
   describe('FlutterView.engineLifecycle', () => {

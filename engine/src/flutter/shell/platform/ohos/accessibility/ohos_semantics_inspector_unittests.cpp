@@ -27,6 +27,9 @@ int32_t RegisterInspectorTreeGetterWithApi(
     ArkUI_NodeHandle node,
     std::shared_ptr<InspectorSnapshot> snapshot,
     int32_t (*register_getter)(ArkUI_NodeHandle, void*, InspectorTreeGetterFn));
+int32_t UnregisterInspectorTreeGetterWithApi(
+    ArkUI_NodeHandle node,
+    int32_t (*unregister_getter)(ArkUI_NodeHandle, InspectorTreeGetterFn));
 size_t InspectorRetainedContextCountForTesting();
 
 namespace {
@@ -467,6 +470,41 @@ TEST(OhosSemanticsInspectorTest, FailedRegistrationDoesNotRetainContext) {
     EXPECT_EQ(RegisterInspectorTreeGetterWithApi(node, snapshot,
                                                  FailInspectorRegistration),
               kInspectorRegistrationFailure);
+  }
+  EXPECT_EQ(InspectorRetainedContextCountForTesting(), initial_count);
+}
+
+constexpr int kInspectorRetainedTestNodes = 3;
+
+int32_t SucceedInspectorRegistration(ArkUI_NodeHandle,
+                                     void*,
+                                     InspectorTreeGetterFn) {
+  return 0;
+}
+
+int32_t SucceedInspectorUnregistration(ArkUI_NodeHandle,
+                                       InspectorTreeGetterFn) {
+  return 0;
+}
+
+TEST(OhosSemanticsInspectorTest, SuccessfulUnregistrationReleasesContext) {
+  const size_t initial_count = InspectorRetainedContextCountForTesting();
+  auto snapshot = std::make_shared<InspectorSnapshot>();
+  // Opaque identity tokens; the registration stubs never dereference them.
+  int node_tokens[kInspectorRetainedTestNodes] = {};
+  for (int i = 0; i < kInspectorRetainedTestNodes; ++i) {
+    auto node = reinterpret_cast<ArkUI_NodeHandle>(&node_tokens[i]);
+    EXPECT_EQ(RegisterInspectorTreeGetterWithApi(node, snapshot,
+                                                 SucceedInspectorRegistration),
+              0);
+  }
+  EXPECT_EQ(InspectorRetainedContextCountForTesting(),
+            initial_count + kInspectorRetainedTestNodes);
+  for (int i = 0; i < kInspectorRetainedTestNodes; ++i) {
+    auto node = reinterpret_cast<ArkUI_NodeHandle>(&node_tokens[i]);
+    EXPECT_EQ(UnregisterInspectorTreeGetterWithApi(
+                  node, SucceedInspectorUnregistration),
+              0);
   }
   EXPECT_EQ(InspectorRetainedContextCountForTesting(), initial_count);
 }
