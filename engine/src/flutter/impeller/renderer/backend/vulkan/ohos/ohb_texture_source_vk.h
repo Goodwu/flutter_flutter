@@ -7,6 +7,7 @@
 
 #include "flutter/fml/macros.h"
 #include "impeller/geometry/size.h"
+#include "impeller/renderer/backend/vulkan/device_holder_vk.h"
 #include "impeller/renderer/backend/vulkan/formats_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_source_vk.h"
 #include "impeller/renderer/backend/vulkan/vk.h"
@@ -49,6 +50,7 @@ class OHBTextureSourceVK final : public TextureSourceVK {
   std::shared_ptr<YUVConversionVK> GetYUVConversion() const override;
 
  private:
+  std::shared_ptr<DeviceHolderVK> device_holder_;
   vk::UniqueDeviceMemory device_memory_ = {};
   vk::UniqueImage image_ = {};
   vk::UniqueImageView image_view_ = {};
