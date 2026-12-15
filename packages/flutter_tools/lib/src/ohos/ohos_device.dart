@@ -119,15 +119,17 @@ class OhosDevice extends Device {
 
     _logger.printStatus('installing hap. bundleName: ${app.id} ');
     const targetPath = 'data/local/tmp/flutterInstallTemp';
-    final List<List<String>> hspCmds = app.ohosBuildData.hspModules
-        .map(
-          (OhosModule module) => OhosProject.getSignedFile(
-            modulePath: module.srcPath,
-            moduleName: module.name,
-            flavor: module.flavor,
-            type: OhosFileType.hsp,
-          ),
-        )
+    final hspFiles = <File>[
+      for (final OhosModule module in app.ohosBuildData.hspModules)
+        OhosProject.getSignedFile(
+          modulePath: module.srcPath,
+          moduleName: module.name,
+          flavor: module.flavor,
+          type: OhosFileType.hsp,
+        ),
+      ...app.ohosBuildData.findDependentHspFiles(hapFile: file),
+    ];
+    final List<List<String>> hspCmds = hspFiles
         .map((File file) => <String>['file', 'send', file.path, targetPath])
         .toList();
     final List<List<String>> cmds = <List<String>>[
