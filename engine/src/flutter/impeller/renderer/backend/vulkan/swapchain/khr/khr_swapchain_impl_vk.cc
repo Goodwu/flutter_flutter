@@ -14,6 +14,10 @@
 #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/formats_vk.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/backend/vulkan/fence_waiter_vk.h"
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 #include "impeller/renderer/backend/vulkan/gpu_tracer_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_image_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/surface_vk.h"
@@ -32,7 +36,18 @@ static constexpr int kSwapchainAcquireFailedCodeFenceWait = 1;
 static constexpr int kSwapchainAcquireFailedCodeInvalidIndex = 2;
 
 struct KHRFrameSynchronizerVK {
+#if defined(FML_OS_OHOS)
+  std::shared_ptr<vk::UniqueFence> acquire;
+#else
   vk::UniqueFence acquire;
+#endif
+  vk::Fence GetFence() const {
+#if defined(FML_OS_OHOS)
+    return acquire->get();
+#else
+    return acquire.get();
+#endif
+  }
   bool acquire_fence_pending = false;
   vk::UniqueSemaphore render_ready;
   std::shared_ptr<CommandBuffer> final_cmd_buffer;
@@ -48,7 +63,11 @@ struct KHRFrameSynchronizerVK {
       VALIDATION_LOG << "Could not create synchronizer.";
       return;
     }
+#if defined(FML_OS_OHOS)
+    acquire = std::make_shared<vk::UniqueFence>(std::move(acquire_res.value));
+#else
     acquire = std::move(acquire_res.value);
+#endif
     render_ready = std::move(render_res.value);
     is_valid = true;
   }
@@ -60,7 +79,7 @@ struct KHRFrameSynchronizerVK {
       return true;
     }
     if (auto result = device.waitForFences(
-            *acquire,                             // fence
+            GetFence(),                           // fence
             true,                                 // wait all
             std::numeric_limits<uint64_t>::max()  // timeout (ns)
         );
@@ -69,7 +88,20 @@ struct KHRFrameSynchronizerVK {
       return false;
     }
     acquire_fence_pending = false;
-    if (auto result = device.resetFences(*acquire);
+#if defined(FML_OS_OHOS)
+    // A completion observer can still be reading the old signalled generation.
+    // Never reset it behind that observer; the next slot use gets a new fence.
+    if (acquire.use_count() > 1) {
+      auto next = device.createFenceUnique({});
+      if (next.result != vk::Result::eSuccess) {
+        acquire_fence_pending = true;
+        return false;
+      }
+      acquire = std::make_shared<vk::UniqueFence>(std::move(next.value));
+      return true;
+    }
+#endif
+    if (auto result = device.resetFences(GetFence());
         result != vk::Result::eSuccess) {
       VALIDATION_LOG << "Could not reset fence: " << vk::to_string(result);
       return false;
@@ -414,20 +446,39 @@ bool KHRSwapchainImplVK::IsValid() const {
   return is_valid_;
 }
 
-void KHRSwapchainImplVK::WaitIdle() const {
-  if (auto context = context_.lock()) {
-    // vkDeviceWaitIdle is equivalent to calling vkQueueWaitIdle on all queues.
-    ContextVK::Cast(*context).WaitIdle();
-  }
-}
-
 std::pair<vk::UniqueSurfaceKHR, vk::UniqueSwapchainKHR>
 KHRSwapchainImplVK::DestroySwapchain() {
-  WaitIdle();
+  auto context = context_.lock();
+  context_.reset();
   is_valid_ = false;
+  if (context) {
+    const auto& vk_context = ContextVK::Cast(*context);
+    const auto result = vk_context.WaitIdle();
+    if (result != vk::Result::eSuccess) {
+      FML_LOG(ERROR) << "Vulkan swapchain idle wait failed: "
+                     << vk::to_string(result);
+#if defined(FML_OS_OHOS)
+      // A failed wait can leave the swapchain and its frame slots in use.
+      struct SwapchainResources {
+        vk::UniqueSurfaceKHR surface;
+        vk::UniqueSwapchainKHR swapchain;
+        std::shared_ptr<SwapchainTransientsVK> transients;
+        std::vector<std::shared_ptr<KHRSwapchainImageVK>> images;
+        std::vector<std::unique_ptr<KHRFrameSynchronizerVK>> synchronizers;
+        std::vector<vk::UniqueSemaphore> present_semaphores;
+      };
+      auto resources = std::make_shared<SwapchainResources>(SwapchainResources{
+          std::move(surface_), std::move(swapchain_), std::move(transients_),
+          std::move(images_), std::move(synchronizers_),
+          std::move(present_semaphores_)});
+      vk_context.GetFenceWaiter()->KeepAliveUntilDeviceIdle(
+          [resources = std::move(resources)] {});
+      return {};
+#endif
+    }
+  }
   synchronizers_.clear();
   images_.clear();
-  context_.reset();
   return {std::move(surface_), std::move(swapchain_)};
 }
 
@@ -460,6 +511,11 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   if (!context_strong) {
     return KHRSwapchainImplVK::AcquireResult{};
   }
+#if defined(FML_OS_OHOS)
+  if (needs_recreate_) {
+    return AcquireResult{true /* out of date */};
+  }
+#endif
 
   const auto& context = ContextVK::Cast(*context_strong);
 
@@ -495,6 +551,9 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   switch (acq_result) {
     case vk::Result::eSuccess:
       // Keep going.
+#if defined(FML_OS_OHOS)
+      needs_recreate_ = true;
+#endif
       break;
     case vk::Result::eSuboptimalKHR: {
       // VK_SUBOPTIMAL_KHR is a success code: the image was acquired and
@@ -586,6 +645,15 @@ bool KHRSwapchainImplVK::Present(
     return false;
   }
 
+#if defined(FML_OS_OHOS)
+  // Local reads release on encode/submit failure. On success only the fence
+  // callback owns them; the swapchain slot retains normal texture objects.
+  auto reads = CommandBufferVK::Cast(*sync->final_cmd_buffer).TakeImageReads();
+  if (!sync->final_cmd_buffer->IsValid()) {
+    sync->final_cmd_buffer.reset();
+    return false;
+  }
+#endif
   auto vk_final_cmd_buffer =
       CommandBufferVK::Cast(*sync->final_cmd_buffer).GetCommandBuffer();
   {
@@ -618,14 +686,36 @@ bool KHRSwapchainImplVK::Present(
     submit_info.setSignalSemaphores(*present_semaphores_[index]);
     submit_info.setCommandBuffers(vk_final_cmd_buffer);
     auto result =
-        context.GetGraphicsQueue()->Submit(submit_info, *sync->acquire);
+        context.GetGraphicsQueue()->Submit(submit_info, sync->GetFence());
+    sync->acquire_fence_pending = result == vk::Result::eSuccess;
+#if defined(FML_OS_OHOS)
+    if (result == vk::Result::eErrorDeviceLost) {
+      sync->acquire_fence_pending = true;
+    }
+    if (reads.size() != 0 && (result == vk::Result::eSuccess ||
+                              result == vk::Result::eErrorDeviceLost)) {
+      fml::closure completed =
+          [reads = std::make_shared<TextureReadCache>(std::move(reads)),
+           cmd_buffer = sync->final_cmd_buffer] {};
+      auto waiter = context.GetFenceWaiter();
+      if (result == vk::Result::eErrorDeviceLost) {
+        waiter->KeepAliveUntilDeviceIdle(
+            [fence = sync->acquire, completed = std::move(completed)] {});
+      } else if (!waiter->AddFenceOrWait(*context.GetGraphicsQueue(),
+                                         sync->acquire, std::move(completed))) {
+        // AddFenceOrWait already retained reads until device idle; do not skip
+        // vkQueuePresentKHR after a successful Submit or the swapchain slot
+        // and present semaphore would leak.
+        ScopedImageResidencyRecovery::MarkFailed();
+      }
+    }
+#endif
     if (result != vk::Result::eSuccess) {
       RecordPresentFailure(
           "Could not wait on render semaphore: " + vk::to_string(result),
           static_cast<int32_t>(result));
       return false;
     }
-    sync->acquire_fence_pending = true;
   }
 
   //----------------------------------------------------------------------------
@@ -665,24 +755,43 @@ bool KHRSwapchainImplVK::Present(
       // sequence number so it indexes the failing frame within the
       // current failure episode instead of growing without bound.
       acquire_seq_ = 0;
+#if defined(FML_OS_OHOS)
+      needs_recreate_ = false;
+#endif
       break;
     case vk::Result::eErrorOutOfDateKHR:
       // Caller will recreate the impl on acquisition, not submission.
-      [[fallthrough]];
+#if defined(FML_OS_OHOS)
+      needs_recreate_ = true;
+      ScopedImageResidencyRecovery::MarkFailed();
+#endif
+      break;
     case vk::Result::eErrorSurfaceLostKHR:
       // Vulkan guarantees that the set of queue operations will still
-      // complete successfully.
-      [[fallthrough]];
+      // complete successfully, but this frame was not presented and the
+      // underlying VkSurfaceKHR is lost (clear Acquire's pre-set flag so we do
+      // not force swapchain recreation against the dead surface).
+#if defined(FML_OS_OHOS)
+      needs_recreate_ = false;
+      ScopedImageResidencyRecovery::MarkFailed();
+#endif
+      break;
     case vk::Result::eSuboptimalKHR:
       // Even though we're handling rotation changes via polling, we
       // still need to handle the case where the swapchain signals that
       // it's suboptimal (i.e. every frame when we are rotated given we
       // aren't doing Vulkan pre-rotation).
+#if defined(FML_OS_OHOS)
+      needs_recreate_ = false;
+#endif
       break;
     default:
       RecordPresentFailure("Could not present queue: " + vk::to_string(result),
                            static_cast<int32_t>(result));
       // An unrecoverable error.
+#if defined(FML_OS_OHOS)
+      ScopedImageResidencyRecovery::MarkFailed();
+#endif
       break;
   }
 

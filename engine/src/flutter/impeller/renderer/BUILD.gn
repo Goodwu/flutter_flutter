@@ -83,6 +83,10 @@ impeller_component("renderer") {
     "vertex_descriptor.h",
   ]
 
+  if (is_ohos) {
+    sources += [ "image_residency_render_scope.h" ]
+  }
+
   public_deps = [
     "../base",
     "../core",

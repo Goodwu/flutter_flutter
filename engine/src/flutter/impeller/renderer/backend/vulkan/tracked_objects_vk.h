@@ -11,6 +11,9 @@
 #include "impeller/renderer/backend/vulkan/descriptor_pool_vk.h"
 #include "impeller/renderer/backend/vulkan/gpu_tracer_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_source_vk.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/backend/vulkan/texture_read_cache.h"
+#endif
 
 namespace impeller {
 
@@ -31,13 +34,20 @@ class TrackedObjectsVK {
 
   void Track(const std::shared_ptr<const DeviceBuffer>& buffer);
 
-  void Track(const std::shared_ptr<const TextureSourceVK>& texture);
+  bool Track(const std::shared_ptr<const TextureSourceVK>& texture);
 
   vk::CommandBuffer GetCommandBuffer() const;
 
   DescriptorPoolVK& GetDescriptorPool();
 
   GPUProbe& GetGPUProbe() const;
+#if defined(FML_OS_OHOS)
+  bool HasImageRead(const TextureSourceVK* texture) const;
+  bool HasImageReads() const { return image_reads_.size() != 0; }
+  void TrackWithRead(const std::shared_ptr<const TextureSourceVK>& texture,
+                     std::shared_ptr<void> read);
+  TextureReadCache TakeImageReads() { return std::move(image_reads_); }
+#endif
 
  private:
   std::shared_ptr<DescriptorPoolVK> desc_pool_;
@@ -47,6 +57,11 @@ class TrackedObjectsVK {
   std::vector<std::shared_ptr<SharedObjectVK>> tracked_objects_;
   std::vector<std::shared_ptr<const DeviceBuffer>> tracked_buffers_;
   std::vector<std::shared_ptr<const TextureSourceVK>> tracked_textures_;
+#if defined(FML_OS_OHOS)
+  // Destroyed with the tracked textures only after the command queue fence (or
+  // an encoding/submission failure before the GPU owns the command buffer).
+  TextureReadCache image_reads_;
+#endif
   std::unique_ptr<GPUProbe> probe_;
   bool is_valid_ = false;
 

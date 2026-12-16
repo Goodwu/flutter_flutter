@@ -5,11 +5,11 @@
 #ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_FENCE_WAITER_VK_H_
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_FENCE_WAITER_VK_H_
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <thread>
 #include <vector>
-#include <atomic>
 
 #include "flutter/fml/closure.h"
 #include "impeller/renderer/backend/vulkan/device_holder_vk.h"
@@ -23,6 +23,7 @@
 namespace impeller {
 
 class ContextVK;
+class QueueVK;
 class WaitSetEntry;
 
 using WaitSet = std::vector<std::shared_ptr<WaitSetEntry>>;
@@ -36,6 +37,21 @@ class FenceWaiterVK {
   void Terminate();
 
   bool AddFence(vk::UniqueFence fence, const fml::closure& callback);
+#if defined(FML_OS_OHOS)
+  bool IsTerminated();
+  // Called after queue submission. On waiter/wait failure returns false and
+  // retains keep_alive_on_failure (resource-only, without invoking business
+  // completion callbacks a second time) until the fence signals or device idle
+  // can be confirmed. If the waiter thread later exits with an error while
+  // waiting, error_callback (if provided) settles the caller without releasing
+  // GPU resources early.
+  bool AddFenceOrWait(const QueueVK& queue,
+                      const std::shared_ptr<vk::UniqueFence>& fence,
+                      fml::closure completed,
+                      fml::closure keep_alive_on_failure = {},
+                      fml::closure error_callback = {});
+  void KeepAliveUntilDeviceIdle(fml::closure resources);
+#endif
 
 #ifdef FML_OS_OHOS
   void setQosOnLowMemory(int64_t lowMemoryLevel);
@@ -51,6 +67,25 @@ class FenceWaiterVK {
   std::condition_variable wait_set_cv_;
   WaitSet wait_set_;
   bool terminate_ = false;
+#if defined(FML_OS_OHOS)
+  bool exited_ = false;
+  bool wait_failed_logged_ = false;
+  // Resource-only fences retained when AddFenceOrWait fails; stored separately
+  // from wait_set_ so WaitUntilEmpty() never races on wait_set_ during
+  // shutdown.
+  WaitSet deferred_fences_;
+  std::vector<fml::closure> failed_submissions_;
+
+  bool AddFence(const std::shared_ptr<vk::UniqueFence>& fence,
+                fml::closure&& callback,
+                fml::closure error_callback = {});
+  void FailPendingSubmissionsOnExit();
+  bool HasPendingSubmissions();
+  void DrainCompletedSubmissions();
+  // Called by the Context after joining the waiter and its final device wait.
+  bool RetirePendingSubmissions(vk::Result idle_result,
+                                std::shared_ptr<DeviceHolderVK> device);
+#endif
 
 #ifdef FML_OS_OHOS
   std::atomic<int64_t> lowMemoryEventNum_{0};

@@ -20,8 +20,9 @@ using ONBProperties = vk::StructureChain<vk::NativeBufferPropertiesOHOS,
                                          vk::NativeBufferFormatPropertiesOHOS>;
 
 static bool IsOpaque(int32_t format) {
-  return format == static_cast<int32_t>(
-                       OH_NativeBuffer_Format::NATIVEBUFFER_PIXEL_FMT_RGBX_8888);
+  return format ==
+         static_cast<int32_t>(
+             OH_NativeBuffer_Format::NATIVEBUFFER_PIXEL_FMT_RGBX_8888);
 }
 
 static PixelFormat ToPixelFormat(int32_t format) {
@@ -72,7 +73,8 @@ static TextureDescriptor CreateTextureDescriptorFromNativeWindowBuffer(
 static vk::UniqueImage CreateVkImage(
     const vk::Device& device,
     OH_NativeBuffer* native_buffer,
-    const vk::NativeBufferFormatPropertiesOHOS& onb_format) {
+    const vk::NativeBufferFormatPropertiesOHOS& onb_format,
+    bool require_readback) {
   VkExternalFormatOHOS externalFormat{
       VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_OHOS,
       nullptr,
@@ -90,6 +92,9 @@ static vk::UniqueImage CreateVkImage(
   OH_NativeBuffer_GetConfig(native_buffer, &nativebuffer_config);
 
   vk::ImageUsageFlags usage_flags = vk::ImageUsageFlagBits::eSampled;
+  if (require_readback) {
+    usage_flags |= vk::ImageUsageFlagBits::eTransferSrc;
+  }
   if (nativebuffer_config.usage & NATIVEBUFFER_USAGE_HW_RENDER) {
     usage_flags |= vk::ImageUsageFlagBits::eColorAttachment;
   }
@@ -109,6 +114,14 @@ static vk::UniqueImage CreateVkImage(
   image_info.usage = usage_flags;
   image_info.samples = vk::SampleCountFlagBits::e1;
   image_info.sharingMode = vk::SharingMode::eExclusive;
+
+  if (require_readback) {
+    FML_DLOG(INFO)
+        << "OHOS image residency: op=import reason=readback_capability"
+           " result=supported format_features="
+        << static_cast<VkFormatFeatureFlags>(onb_format.formatFeatures)
+        << " image_usage=" << static_cast<VkImageUsageFlags>(usage_flags);
+  }
 
   auto image_result = device.createImageUnique(image_info);
   if (image_result.result != vk::Result::eSuccess) {
@@ -229,9 +242,11 @@ static vk::UniqueImageView CreateVkImageView(
 OHBTextureSourceVK::OHBTextureSourceVK(
     const std::shared_ptr<ContextVK>& context,
     OHNativeWindowBuffer* native_window_buffer,
-    TextureColorSpace color_space)
-    : TextureSourceVK(CreateTextureDescriptorFromNativeWindowBuffer(
-        native_window_buffer, color_space)) {
+    TextureColorSpace color_space,
+    bool require_readback)
+    : TextureSourceVK(
+          CreateTextureDescriptorFromNativeWindowBuffer(native_window_buffer,
+                                                        color_space)) {
   is_valid_ = false;
   if (!native_window_buffer) {
     return;
@@ -258,10 +273,21 @@ OHBTextureSourceVK::OHBTextureSourceVK(
   const auto& onb_format =
       onb_props.get<vk::NativeBufferFormatPropertiesOHOS>();
 
+  if (require_readback && (onb_format.format == vk::Format::eUndefined ||
+                           !(onb_format.formatFeatures &
+                             vk::FormatFeatureFlagBits::eTransferSrc))) {
+    FML_DLOG(INFO)
+        << "OHOS image residency: op=import reason=readback_capability"
+           " result=unsupported format_features="
+        << static_cast<VkFormatFeatureFlags>(onb_format.formatFeatures);
+    return;
+  }
+
   FML_LOG(INFO) << "onb_format  " << int(onb_format.format) << " external "
                 << int(onb_format.externalFormat) << " allocSize "
                 << onb_props.get().allocationSize;
-  auto image = CreateVkImage(device, native_buffer, onb_format);
+  auto image =
+      CreateVkImage(device, native_buffer, onb_format, require_readback);
   if (!image) {
     FML_LOG(ERROR) << "create vkimage faile";
     return;
@@ -285,9 +311,9 @@ OHBTextureSourceVK::OHBTextureSourceVK(
   OH_NativeBuffer_Config nativebuffer_config;
   OH_NativeBuffer_GetConfig(native_buffer, &nativebuffer_config);
 
-  auto image_view = CreateVkImageView(
-      device, image.get(), yuv_conversion->GetConversion(), onb_format,
-      nativebuffer_config.format);
+  auto image_view =
+      CreateVkImageView(device, image.get(), yuv_conversion->GetConversion(),
+                        onb_format, nativebuffer_config.format);
   if (!image_view) {
     FML_LOG(ERROR) << "CreateVkImageView failed";
     return;

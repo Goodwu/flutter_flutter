@@ -166,8 +166,11 @@ impeller_component("vulkan") {
 
   if (is_ohos) {
     sources += [
+      "ohos/image_read_barrier_vk.cc",
+      "ohos/image_read_barrier_vk.h",
       "ohos/ohb_texture_source_vk.cc",
       "ohos/ohb_texture_source_vk.h",
+      "texture_read_cache.h",
     ]
     libs = [
       "native_window",

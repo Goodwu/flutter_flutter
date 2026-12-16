@@ -15,6 +15,9 @@
 #include "flutter/fml/logging.h"
 #include "fml/closure.h"
 #include "impeller/core/formats.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 #include "impeller/display_list/aiks_context.h"
 #include "impeller/display_list/canvas.h"
 #include "impeller/display_list/dl_atlas_geometry.h"
@@ -1227,6 +1230,9 @@ std::shared_ptr<Texture> DisplayListToTexture(
     bool reset_host_buffer,
     bool generate_mips,
     std::optional<PixelFormat> target_pixel_format) {
+#if defined(FML_OS_OHOS)
+  ScopedImageResidencyRender residency_scope(/*is_onscreen=*/false);
+#endif
   int mip_count = 1;
   if (generate_mips) {
     mip_count = size.MipCount();
@@ -1297,6 +1303,11 @@ std::shared_ptr<Texture> DisplayListToTexture(
 
   display_list->Dispatch(impeller_dispatcher, cull_rect);
   impeller_dispatcher.FinishRecording();
+#if defined(FML_OS_OHOS)
+  if (residency_scope.Failed()) {
+    return nullptr;
+  }
+#endif
 
   return target.GetRenderTargetTexture();
 }
@@ -1307,6 +1318,13 @@ bool RenderToTarget(ContentContext& context,
                     Rect cull_rect,
                     bool reset_host_buffer,
                     bool is_onscreen) {
+#if defined(FML_OS_OHOS)
+  ScopedImageResidencyRender residency_scope(
+      is_onscreen,
+      is_onscreen ? ScopedImageResidencyRecovery::GetRedrawCallback()
+                  : ImageResidencyRedrawCallback{},
+      is_onscreen ? ScopedImageResidencyRecovery::GetTargetId() : 0);
+#endif
   FirstPassDispatcher collector(context, impeller::Matrix(), cull_rect);
   display_list->Dispatch(collector, cull_rect);
 
@@ -1332,6 +1350,14 @@ bool RenderToTarget(ContentContext& context,
   impeller_dispatcher.FinishRecording();
   context.GetLazyGlyphAtlas()->ResetTextFrames();
 
+#if defined(FML_OS_OHOS)
+  // Propagate residency replay failures via the thread-local frame scope rather
+  // than returning false from RenderToTarget: returning false causes upstream
+  // SurfaceFrame::Submit() to skip Present() and leak the acquired WSI image.
+  if (residency_scope.Failed()) {
+    ScopedImageResidencyRecovery::MarkFailed();
+  }
+#endif
   return true;
 }
 

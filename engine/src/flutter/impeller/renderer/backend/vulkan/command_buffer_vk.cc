@@ -15,6 +15,9 @@
 #include "impeller/renderer/backend/vulkan/render_pass_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_vk.h"
 #include "impeller/renderer/command_buffer.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 #include "impeller/renderer/render_target.h"
 
 namespace impeller {
@@ -40,7 +43,11 @@ void CommandBufferVK::SetLabel(std::string_view label) const {
 }
 
 bool CommandBufferVK::IsValid() const {
+#if defined(FML_OS_OHOS)
+  return tracked_objects_ && !image_read_failed_;
+#else
   return true;
+#endif
 }
 
 bool CommandBufferVK::OnSubmitCommands(bool block_on_schedule,
@@ -104,6 +111,11 @@ std::shared_ptr<ComputePass> CommandBufferVK::OnCreateComputePass() {
 }
 
 bool CommandBufferVK::EndCommandBuffer() const {
+#if defined(FML_OS_OHOS)
+  if (!IsValid()) {
+    return false;
+  }
+#endif
   InsertDebugMarker("QueueSubmit");
 
   auto command_buffer = GetCommandBuffer();
@@ -145,8 +157,13 @@ bool CommandBufferVK::Track(
   if (!IsValid()) {
     return false;
   }
-  tracked_objects_->Track(texture);
-  return true;
+  const bool tracked = tracked_objects_->Track(texture);
+#if defined(FML_OS_OHOS)
+  if (!tracked) {
+    MarkImageReadFailed();
+  }
+#endif
+  return tracked;
 }
 
 bool CommandBufferVK::Track(const std::shared_ptr<const Texture>& texture) {
@@ -158,6 +175,30 @@ bool CommandBufferVK::Track(const std::shared_ptr<const Texture>& texture) {
   }
   return Track(TextureVK::Cast(*texture).GetTextureSource());
 }
+
+#if defined(FML_OS_OHOS)
+bool CommandBufferVK::HasImageRead(const TextureSourceVK* texture) const {
+  return tracked_objects_ && tracked_objects_->HasImageRead(texture);
+}
+
+bool CommandBufferVK::TrackWithRead(
+    const std::shared_ptr<const TextureSourceVK>& texture,
+    std::shared_ptr<void> read) {
+  if (!IsValid()) {
+    return false;
+  }
+  FML_DCHECK(texture && read);
+  tracked_objects_->TrackWithRead(texture, std::move(read));
+  return true;
+}
+
+void CommandBufferVK::MarkImageReadFailed() {
+  // Generated binders can ignore a failed bind. Reject encoding and report a
+  // failed replay even if the read was in a discarded intermediate pass.
+  image_read_failed_ = true;
+  ScopedImageResidencyRender::MarkFailed();
+}
+#endif
 
 fml::StatusOr<vk::DescriptorSet> CommandBufferVK::AllocateDescriptorSets(
     const vk::DescriptorSetLayout& layout,

@@ -5,6 +5,12 @@
 #ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_TEXTURE_SOURCE_VK_H_
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_TEXTURE_SOURCE_VK_H_
 
+#include "flutter/fml/build_config.h"
+#if defined(FML_OS_OHOS)
+#include <functional>
+
+#include "flutter/fml/closure.h"
+#endif
 #include "flutter/fml/status.h"
 #include "impeller/core/formats.h"
 #include "impeller/core/texture_descriptor.h"
@@ -33,6 +39,29 @@ struct FramebufferAndRenderPass {
 class TextureSourceVK {
  public:
   virtual ~TextureSourceVK();
+
+#if defined(FML_OS_OHOS)
+  // Installed once before publication for a reclaimable external allocation.
+  // Command-buffer tracking, not metadata access, acquires each actual read.
+  using AcquireReadCallback = std::function<std::shared_ptr<void>()>;
+  void SetAcquireReadCallback(AcquireReadCallback callback) {
+    acquire_read_ = std::move(callback);
+  }
+  const AcquireReadCallback& GetAcquireReadCallback() const {
+    return acquire_read_;
+  }
+
+  using TryAcquireReadCallback = std::function<std::shared_ptr<void>(
+      const std::function<void(std::function<bool()>)>& redraw,
+      bool allow_recovery,
+      uintptr_t target_id)>;
+  void SetTryAcquireReadCallback(TryAcquireReadCallback callback) {
+    try_acquire_read_ = std::move(callback);
+  }
+  const TryAcquireReadCallback& GetTryAcquireReadCallback() const {
+    return try_acquire_read_;
+  }
+#endif
 
   //----------------------------------------------------------------------------
   /// @brief      Gets the texture descriptor for this image source.
@@ -154,6 +183,11 @@ class TextureSourceVK {
   explicit TextureSourceVK(TextureDescriptor desc);
 
  private:
+#if defined(FML_OS_OHOS)
+  AcquireReadCallback acquire_read_;
+  TryAcquireReadCallback try_acquire_read_;
+#endif
+
   std::array<FramebufferAndRenderPass, 2> frame_data_;
   mutable vk::ImageLayout layout_ = vk::ImageLayout::eUndefined;
 };

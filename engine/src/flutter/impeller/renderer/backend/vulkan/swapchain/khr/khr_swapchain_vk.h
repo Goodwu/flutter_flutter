@@ -54,6 +54,11 @@ class KHRSwapchainVK final : public SwapchainVK {
   // |SwapchainVK|
   std::optional<vk::Result> ConsumeLastPresentResult() override;
 
+#if defined(FML_OS_OHOS)
+  // |SwapchainVK|
+  bool ConsumeRecreatedFlag() override;
+#endif
+
  private:
   friend class SwapchainVK;
 
@@ -62,6 +67,9 @@ class KHRSwapchainVK final : public SwapchainVK {
   const bool enable_msaa_;
   // Preserved so that an out-of-date rebuild is an HCPP swapchain as well.
   const bool is_hcpp_;
+#if defined(FML_OS_OHOS)
+  bool recreated_ = false;
+#endif
 
   KHRSwapchainVK(const std::shared_ptr<Context>& context,
                  vk::UniqueSurfaceKHR surface,

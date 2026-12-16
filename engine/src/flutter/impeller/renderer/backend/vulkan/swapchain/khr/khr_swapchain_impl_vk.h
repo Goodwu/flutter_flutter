@@ -114,6 +114,11 @@ class KHRSwapchainImplVK final
   bool support_present_damage_ = false;
   bool enable_msaa_ = true;
   bool is_valid_ = false;
+#if defined(FML_OS_OHOS)
+  // Tracks an acquired swapchain image that has not yet been successfully
+  // presented, forcing recreation on the next acquire if presentation fails.
+  bool needs_recreate_ = false;
+#endif
 
   KHRSwapchainImplVK(const std::shared_ptr<Context>& context,
                      vk::UniqueSurfaceKHR surface,
@@ -124,8 +129,6 @@ class KHRSwapchainImplVK final
 
   bool Present(const std::shared_ptr<KHRSwapchainImageVK>& image,
                uint32_t index);
-
-  void WaitIdle() const;
 
   KHRSwapchainImplVK(const KHRSwapchainImplVK&) = delete;
 

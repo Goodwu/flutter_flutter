@@ -180,6 +180,14 @@ bool BlitPassVK::OnCopyTextureToBufferCommand(
   barrier.dst_access = vk::AccessFlagBits::eShaderRead;
   barrier.dst_stage = vk::PipelineStageFlagBits::eVertexShader |
                       vk::PipelineStageFlagBits::eFragmentShader;
+#if defined(FML_OS_OHOS)
+  const bool managed =
+      static_cast<bool>(src.GetTextureSource()->GetAcquireReadCallback());
+  if (managed) {
+    barrier.dst_access = vk::AccessFlagBits::eTransferRead;
+    barrier.dst_stage = vk::PipelineStageFlagBits::eTransfer;
+  }
+#endif
 
   const auto& dst = DeviceBufferVK::Cast(*destination);
 
@@ -204,6 +212,23 @@ bool BlitPassVK::OnCopyTextureToBufferCommand(
                                dst.GetBuffer(),     //
                                image_copy           //
   );
+
+#if defined(FML_OS_OHOS)
+  // Managed imports can be sampled again after readback.
+  if (managed) {
+    BarrierVK restore_barrier;
+    restore_barrier.cmd_buffer = cmd_buffer;
+    restore_barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    restore_barrier.src_access = vk::AccessFlagBits::eTransferRead;
+    restore_barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
+    restore_barrier.dst_access = vk::AccessFlagBits::eShaderRead;
+    restore_barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader;
+    if (!src.SetLayout(restore_barrier)) {
+      VALIDATION_LOG << "Could not restore layout after texture readback.";
+      return false;
+    }
+  }
+#endif
 
   // If the buffer is used for readback, then apply a transfer -> host memory
   // barrier.

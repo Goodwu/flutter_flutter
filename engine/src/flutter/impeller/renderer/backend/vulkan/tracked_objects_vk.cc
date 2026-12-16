@@ -60,14 +60,36 @@ void TrackedObjectsVK::Track(
   tracked_buffers_.emplace_back(buffer);
 }
 
-void TrackedObjectsVK::Track(
+bool TrackedObjectsVK::Track(
     const std::shared_ptr<const TextureSourceVK>& texture) {
   if (!texture || (!tracked_textures_.empty() &&
                    texture.get() == tracked_textures_.back().get())) {
-    return;
+    return true;
   }
+#if defined(FML_OS_OHOS)
+  if (const auto& acquire = texture->GetAcquireReadCallback()) {
+    if (!image_reads_.Acquire(texture.get(), acquire)) {
+      VALIDATION_LOG << "Could not restore OHOS image for GPU reading.";
+      return false;
+    }
+  }
+#endif
+  tracked_textures_.emplace_back(texture);
+  return true;
+}
+
+#if defined(FML_OS_OHOS)
+bool TrackedObjectsVK::HasImageRead(const TextureSourceVK* texture) const {
+  return image_reads_.HasImageRead(texture);
+}
+
+void TrackedObjectsVK::TrackWithRead(
+    const std::shared_ptr<const TextureSourceVK>& texture,
+    std::shared_ptr<void> read) {
+  image_reads_.TrackWithRead(texture.get(), std::move(read));
   tracked_textures_.emplace_back(texture);
 }
+#endif
 
 vk::CommandBuffer TrackedObjectsVK::GetCommandBuffer() const {
   return *buffer_;

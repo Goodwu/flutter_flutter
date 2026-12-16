@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "flutter/fml/build_config.h"
 #include "flutter/fml/status.h"
 #include "impeller/base/validation.h"
 #include "impeller/core/formats.h"
@@ -46,6 +47,32 @@ bool InlinePassContext::EndPass(bool is_onscreen) {
   }
   FML_DCHECK(command_buffer_);
 
+#if defined(FML_OS_OHOS)
+  auto pass = std::move(pass_);
+  auto command_buffer = std::move(command_buffer_);
+  if (!pass->EncodeCommands()) {
+    VALIDATION_LOG << "Failed to encode and submit command buffer while ending "
+                      "render pass.";
+    return false;
+  }
+
+  const std::shared_ptr<Texture>& target_texture =
+      GetPassTarget().GetRenderTarget().GetRenderTargetTexture();
+  if (target_texture->GetMipCount() > 1) {
+    fml::Status mip_status = AddMipmapGeneration(
+        command_buffer, renderer_.GetContext(), target_texture);
+    if (!mip_status.ok()) {
+      return false;
+    }
+  }
+
+  if (is_onscreen) {
+    return renderer_.GetContext()->SubmitOnscreen(std::move(command_buffer));
+  } else {
+    return renderer_.GetContext()->EnqueueCommandBuffer(
+        std::move(command_buffer));
+  }
+#else
   if (!pass_->EncodeCommands()) {
     VALIDATION_LOG << "Failed to encode and submit command buffer while ending "
                       "render pass.";
@@ -69,6 +96,7 @@ bool InlinePassContext::EndPass(bool is_onscreen) {
     return renderer_.GetContext()->EnqueueCommandBuffer(
         std::move(command_buffer_));
   }
+#endif
 }
 
 EntityPassTarget& InlinePassContext::GetPassTarget() const {

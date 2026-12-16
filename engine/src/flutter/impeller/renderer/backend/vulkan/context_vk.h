@@ -196,7 +196,7 @@ class ContextVK final : public Context,
 
   const vk::Device& GetDevice() const;
 
-  void WaitIdle() const;
+  vk::Result WaitIdle() const;
 
   const std::unique_ptr<DriverInfoVK>& GetDriverInfo() const;
 
@@ -206,6 +206,10 @@ class ContextVK final : public Context,
   std::shared_ptr<SurfaceContextVK> CreateSurfaceContext();
 
   const std::shared_ptr<QueueVK>& GetGraphicsQueue() const;
+
+#if defined(FML_OS_OHOS)
+  std::shared_ptr<const Texture> GetTransparentTexture() const;
+#endif
 
   vk::PhysicalDevice GetPhysicalDevice() const;
 
@@ -291,6 +295,11 @@ class ContextVK final : public Context,
   std::shared_ptr<GPUTracerVK> gpu_tracer_;
   std::shared_ptr<CommandQueue> command_queue_vk_;
   std::shared_ptr<const IdleWaiter> idle_waiter_vk_;
+#if defined(FML_OS_OHOS)
+  mutable Mutex transparent_texture_mutex_;
+  mutable std::shared_ptr<Texture> transparent_texture_
+      IPLR_GUARDED_BY(transparent_texture_mutex_);
+#endif
   WorkaroundsVK workarounds_;
 
   using DescriptorPoolMap =
