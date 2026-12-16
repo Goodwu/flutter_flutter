@@ -149,7 +149,7 @@ class PlatformDispatcher {
   /// necessary (though unfortunate) to use the [PlatformDispatcher.instance]
   /// object statically.
   static PlatformDispatcher get instance => _instance;
-  static final PlatformDispatcher _instance = PlatformDispatcher._();
+  static final PlatformDispatcher _instance = _PlatformDispatcher._();
 
   _PlatformConfiguration _configuration = const _PlatformConfiguration();
 
@@ -3255,4 +3255,14 @@ enum ViewFocusDirection {
   ///
   /// This is typically result of the user pressing shift + tab.
   backward,
+}
+
+final class _PlatformDispatcher extends PlatformDispatcher {
+  _PlatformDispatcher._() : super._();
+
+  // Dynamic framework hook so package:flutter can probe OHOS image residency
+  // support without adding a public member to PlatformDispatcher or a static
+  // compile-time dependency on ImagePinLease.
+  @pragma('vm:entry-point')
+  Object? get ohosImagePinBridge => _OhosImagePinBridge._instance;
 }

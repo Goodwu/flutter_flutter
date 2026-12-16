@@ -2323,6 +2323,28 @@ final class ImagePinLease {
   external static bool _apply(List<int> leases, List<int> kinds);
 }
 
+final class _OhosImagePinBridge {
+  const _OhosImagePinBridge._();
+
+  static const _OhosImagePinBridge _instance = _OhosImagePinBridge._();
+
+  @pragma('vm:entry-point')
+  bool configure(bool enabled) => ImagePinLease.configure(enabled);
+
+  @pragma('vm:entry-point')
+  Object acquire(Image image, bool initialKeep, int viewId) =>
+      ImagePinLease.acquire(image, initialKeep: initialKeep, viewId: viewId);
+
+  @pragma('vm:entry-point')
+  void dispose(Object lease) => (lease as ImagePinLease).dispose();
+
+  @pragma('vm:entry-point')
+  bool applyChanges(List<Object> leases, List<int> kinds) => ImagePinLease.applyChanges(
+    <ImagePinLease>[for (final Object lease in leases) lease as ImagePinLease],
+    kinds,
+  );
+}
+
 @pragma('vm:entry-point')
 base class _Image extends NativeFieldWrapperClass1 {
   // This class is created by the engine, and should not be instantiated

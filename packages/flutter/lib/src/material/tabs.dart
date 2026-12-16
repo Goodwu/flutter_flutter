@@ -22,6 +22,7 @@ import 'ink_well.dart';
 import 'material.dart';
 import 'material_localizations.dart';
 import 'tab_bar_theme.dart';
+import 'tab_bar_view_image_residency.dart';
 import 'tab_controller.dart';
 import 'tab_indicator.dart';
 import 'text_theme.dart';
@@ -2266,6 +2267,34 @@ class _TabBarViewState extends State<TabBarView> {
   TabController? _controller;
   PageController? _pageController;
   late List<Widget> _childrenWithKey;
+  final TabBarViewImageResidency? _imageResidencyTabs = TabBarViewImageResidency.maybeCreate();
+
+  void _updateImageResidencyTabs({
+    bool prepareTransition = false,
+    ScrollNotification? notification,
+  }) {
+    _imageResidencyTabs?.update(
+      currentIndex: _currentIndex,
+      previousIndex: _controllerIsValid ? _controller!.previousIndex : null,
+      page: (_pageController?.hasClients ?? false) ? _pageController!.page : null,
+      tabCount: widget.children.length,
+      viewportFraction: widget.viewportFraction,
+      prepareTransition: prepareTransition,
+      warping: _warpUnderwayCount > 0,
+      scrollNotification: notification,
+    );
+  }
+
+  bool _handleScrollMetricsNotification(ScrollMetricsNotification notification) {
+    if (_imageResidencyTabs != null && notification.depth == 0) {
+      // Read the live PageController position rather than the snapshot in
+      // ScrollMetricsNotification, which can lag behind an instant jump or
+      // completed tab transition.
+      _updateImageResidencyTabs();
+    }
+    return false;
+  }
+
   int? _currentIndex;
   int _warpUnderwayCount = 0;
   int _scrollUnderwayCount = 0;
@@ -2314,6 +2343,9 @@ class _TabBarViewState extends State<TabBarView> {
     _warpUnderwayCount += 1;
     await _pageController!.animateToPage(page, duration: duration, curve: curve);
     _warpUnderwayCount -= 1;
+    if (mounted) {
+      _updateImageResidencyTabs();
+    }
   }
 
   @override
@@ -2335,15 +2367,18 @@ class _TabBarViewState extends State<TabBarView> {
     } else {
       _pageController!.jumpToPage(_currentIndex!);
     }
+    _updateImageResidencyTabs();
   }
 
   @override
   void didUpdateWidget(TabBarView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var shouldUpdateResidencyTabs = false;
     if (widget.controller != oldWidget.controller) {
       _updateTabController();
       _currentIndex = _controller!.index;
       _jumpToPage(_currentIndex!);
+      shouldUpdateResidencyTabs = true;
     }
     if (widget.viewportFraction != oldWidget.viewportFraction) {
       _pageController?.dispose();
@@ -2351,11 +2386,18 @@ class _TabBarViewState extends State<TabBarView> {
         initialPage: _currentIndex!,
         viewportFraction: widget.viewportFraction,
       );
+      shouldUpdateResidencyTabs = true;
     }
     // While a warp is under way, we stop updating the tab page contents.
     // This is tracked in https://github.com/flutter/flutter/issues/31269.
     if (widget.children != oldWidget.children && _warpUnderwayCount == 0) {
       _updateChildren();
+      if (widget.children.length != oldWidget.children.length) {
+        shouldUpdateResidencyTabs = true;
+      }
+    }
+    if (shouldUpdateResidencyTabs && _warpUnderwayCount == 0) {
+      _updateImageResidencyTabs();
     }
   }
 
@@ -2366,14 +2408,18 @@ class _TabBarViewState extends State<TabBarView> {
     }
     _controller = null;
     _pageController?.dispose();
+    _imageResidencyTabs?.dispose();
     // We don't own the _controller Animation, so it's not disposed here.
     super.dispose();
   }
 
   void _updateChildren() {
     _childrenWithKey = KeyedSubtree.ensureUniqueKeysForList(
-      widget.children.map<Widget>((Widget child) {
-        return Semantics(role: SemanticsRole.tabPanel, child: child);
+      widget.children.asMap().entries.map<Widget>((MapEntry<int, Widget> entry) {
+        return Semantics(
+          role: SemanticsRole.tabPanel,
+          child: _imageResidencyTabs?.wrap(entry.key, entry.value) ?? entry.value,
+        );
       }).toList(),
     );
   }
@@ -2385,6 +2431,7 @@ class _TabBarViewState extends State<TabBarView> {
 
     if (_controller!.index != _currentIndex) {
       _currentIndex = _controller!.index;
+      _updateImageResidencyTabs(prepareTransition: true);
       _warpToCurrentIndex();
     }
   }
@@ -2405,6 +2452,9 @@ class _TabBarViewState extends State<TabBarView> {
   Future<void> _warpToAdjacentTab(Duration duration) async {
     if (duration == Duration.zero) {
       _jumpToPage(_currentIndex!);
+      if (mounted) {
+        _updateImageResidencyTabs();
+      }
     } else {
       await _animateToPage(_currentIndex!, duration: duration, curve: Curves.ease);
     }
@@ -2442,6 +2492,9 @@ class _TabBarViewState extends State<TabBarView> {
     // Jump or animate to the destination page.
     if (duration == Duration.zero) {
       _jumpToPage(_currentIndex!);
+      if (mounted) {
+        _updateImageResidencyTabs();
+      }
     } else {
       await _animateToPage(_currentIndex!, duration: duration, curve: Curves.ease);
     }
@@ -2459,6 +2512,9 @@ class _TabBarViewState extends State<TabBarView> {
 
   // Called when the PageView scrolls
   bool _handleScrollNotification(ScrollNotification notification) {
+    if (notification.depth == 0) {
+      _updateImageResidencyTabs(notification: notification);
+    }
     if (_warpUnderwayCount > 0 || _scrollUnderwayCount > 0) {
       return false;
     }
@@ -2519,17 +2575,24 @@ class _TabBarViewState extends State<TabBarView> {
   Widget build(BuildContext context) {
     assert(_debugScheduleCheckHasValidChildrenCount());
 
+    Widget pageView = PageView(
+      dragStartBehavior: widget.dragStartBehavior,
+      clipBehavior: widget.clipBehavior,
+      controller: _pageController,
+      physics: widget.physics == null
+          ? const PageScrollPhysics().applyTo(const ClampingScrollPhysics())
+          : const PageScrollPhysics().applyTo(widget.physics),
+      children: _childrenWithKey,
+    );
+    if (_imageResidencyTabs != null) {
+      pageView = NotificationListener<ScrollMetricsNotification>(
+        onNotification: _handleScrollMetricsNotification,
+        child: pageView,
+      );
+    }
     return NotificationListener<ScrollNotification>(
       onNotification: _handleScrollNotification,
-      child: PageView(
-        dragStartBehavior: widget.dragStartBehavior,
-        clipBehavior: widget.clipBehavior,
-        controller: _pageController,
-        physics: widget.physics == null
-            ? const PageScrollPhysics().applyTo(const ClampingScrollPhysics())
-            : const PageScrollPhysics().applyTo(widget.physics),
-        children: _childrenWithKey,
-      ),
+      child: pageView,
     );
   }
 }

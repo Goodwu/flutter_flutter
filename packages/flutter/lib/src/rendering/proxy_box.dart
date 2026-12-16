@@ -13,9 +13,11 @@ import 'dart:ui' as ui show Color, Gradient, Image, ImageFilter;
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
+import '../painting/image_residency.dart';
 import 'binding.dart';
 import 'box.dart';
 import 'image_filter_config.dart';
@@ -23,6 +25,7 @@ import 'layer.dart';
 import 'layout_helper.dart';
 import 'object.dart';
 import 'ohos_inspector.dart';
+import 'sliver_multi_box_adaptor.dart';
 
 export 'package:flutter/gestures.dart'
     show PointerCancelEvent, PointerDownEvent, PointerEvent, PointerMoveEvent, PointerUpEvent;
@@ -2547,6 +2550,183 @@ class RenderDecoratedBox extends RenderProxyBox {
     super.debugFillProperties(properties);
     properties.add(_decoration.toDiagnosticsNode(name: 'decoration'));
     properties.add(DiagnosticsProperty<ImageConfiguration>('configuration', configuration));
+  }
+}
+
+/// Tracks resolved decoration images only when residency is enabled.
+@internal
+class RenderImageResidencyDecoratedBox extends RenderDecoratedBox {
+  /// Creates a decorated box whose decoration may acquire an image later.
+  RenderImageResidencyDecoratedBox({
+    required super.decoration,
+    required super.position,
+    required super.configuration,
+    required ImageResidencyBinding? binding,
+  }) : _binding = binding;
+
+  ImageResidencyBinding? _binding;
+  final List<({ui.Image image, ImageResidencyAttachment attachment})> _residencies =
+      <({ui.Image image, ImageResidencyAttachment attachment})>[];
+  int _deferredSyncGeneration = 0;
+  bool _deferredSyncPending = false;
+
+  /// Updates the inherited visibility sources even when no repaint is needed.
+  void updateImageResidencyBinding(ImageResidencyBinding? value) {
+    if (_binding != value) {
+      _binding = value;
+      _syncImages(scopeChanged: true, allowDeferNullPainter: true);
+    }
+  }
+
+  void _disposeResidencies() {
+    _deferredSyncGeneration++;
+    _deferredSyncPending = false;
+    if (_residencies.isEmpty) {
+      return;
+    }
+    ImageResidencyBatch.run(() {
+      for (final ({ui.Image image, ImageResidencyAttachment attachment}) entry in _residencies) {
+        entry.attachment.dispose();
+      }
+      _residencies.clear();
+    });
+  }
+
+  void _scheduleDeferredNullPainterCheck() {
+    if (_residencies.isEmpty || _deferredSyncPending) {
+      return;
+    }
+    _deferredSyncPending = true;
+    final int generation = ++_deferredSyncGeneration;
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      if (_deferredSyncGeneration != generation) {
+        return;
+      }
+      _deferredSyncPending = false;
+      if (!attached || _painter == null) {
+        _disposeResidencies();
+      }
+    });
+  }
+
+  bool _decorationMayHaveImage() {
+    final Decoration current = decoration;
+    return current is! BoxDecoration || current.image != null;
+  }
+
+  void _syncImages({bool scopeChanged = false, bool allowDeferNullPainter = false}) {
+    final ImageResidencyBinding? binding = _binding;
+    if (binding == null || !attached) {
+      _disposeResidencies();
+      return;
+    }
+    final BoxPainter? painter = _painter;
+    if (painter == null) {
+      // RenderDecoratedBox.decoration setter discards _painter right before
+      // calling markNeedsPaint(). Keep existing leases alive until paint()
+      // resolves the replacement painter so same-image updates do not churn,
+      // and release them at end of frame if paint() is skipped (e.g. Offstage).
+      if (allowDeferNullPainter && _decorationMayHaveImage()) {
+        if (scopeChanged && _residencies.isNotEmpty) {
+          final ImageVisibility? itemVisibility = lookupSliverImageVisibility(this, binding);
+          ImageResidencyBatch.run(() {
+            for (final ({ui.Image image, ImageResidencyAttachment attachment}) entry
+                in _residencies) {
+              entry.attachment.update(entry.image, binding, itemVisibility: itemVisibility);
+            }
+          });
+        }
+        _scheduleDeferredNullPainterCheck();
+        return;
+      }
+      _disposeResidencies();
+      return;
+    }
+    _deferredSyncGeneration++;
+    _deferredSyncPending = false;
+    final nextImages = <ui.Image>[];
+    if (painter case final ImageResidencyPainter residencyPainter) {
+      residencyPainter.collectResidencyImages(nextImages);
+    }
+    if (nextImages.isEmpty) {
+      _disposeResidencies();
+      return;
+    }
+    if (!scopeChanged &&
+        nextImages.length == _residencies.length &&
+        _matchesExactImages(nextImages)) {
+      return;
+    }
+    final ImageVisibility? itemVisibility = lookupSliverImageVisibility(this, binding);
+    ImageResidencyBatch.run(() {
+      final kept = <({ui.Image image, ImageResidencyAttachment attachment})>[];
+      final used = List<bool>.filled(_residencies.length, false);
+      for (final image in nextImages) {
+        var matchIndex = -1;
+        for (var i = 0; i < _residencies.length; i++) {
+          if (used[i]) {
+            continue;
+          }
+          final ui.Image existing = _residencies[i].image;
+          if (identical(image, existing) || image.isCloneOf(existing)) {
+            matchIndex = i;
+            break;
+          }
+        }
+        if (matchIndex >= 0) {
+          used[matchIndex] = true;
+          final ImageResidencyAttachment attachment = _residencies[matchIndex].attachment;
+          attachment.update(image, binding, itemVisibility: itemVisibility);
+          kept.add((image: image, attachment: attachment));
+        } else {
+          final attachment = ImageResidencyAttachment()
+            ..update(image, binding, itemVisibility: itemVisibility);
+          kept.add((image: image, attachment: attachment));
+        }
+      }
+      for (var i = 0; i < _residencies.length; i++) {
+        if (!used[i]) {
+          _residencies[i].attachment.dispose();
+        }
+      }
+      _residencies
+        ..clear()
+        ..addAll(kept);
+    });
+  }
+
+  bool _matchesExactImages(List<ui.Image> nextImages) {
+    for (var i = 0; i < nextImages.length; i++) {
+      if (!identical(nextImages[i], _residencies[i].image)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void markNeedsPaint() {
+    // Also called by the painter on asynchronous image changes, and by the
+    // base class after discarding the painter on replacement or detach.
+    if (_binding != null || _residencies.isNotEmpty) {
+      _syncImages(allowDeferNullPainter: true);
+    }
+    super.markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    // A synchronous image delivery does not call the painter's onChanged.
+    if (_binding != null || _residencies.isNotEmpty) {
+      _syncImages();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeResidencies();
+    super.dispose();
   }
 }
 

@@ -6,6 +6,7 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:ui' as ui show Image;
 
 import 'package:flutter/foundation.dart';
 
@@ -21,6 +22,7 @@ import 'decoration_image.dart';
 import 'edge_insets.dart';
 import 'gradient.dart';
 import 'image_provider.dart';
+import 'image_residency.dart';
 
 /// An immutable description of how to paint a box.
 ///
@@ -397,7 +399,7 @@ class BoxDecoration extends Decoration {
 }
 
 /// An object that paints a [BoxDecoration] into a canvas.
-class _BoxDecorationPainter extends BoxPainter {
+class _BoxDecorationPainter extends BoxPainter implements ImageResidencyPainter {
   _BoxDecorationPainter(this._decoration, super.onChanged);
 
   final BoxDecoration _decoration;
@@ -533,6 +535,14 @@ class _BoxDecorationPainter extends BoxPainter {
   }
 
   DecorationImagePainter? _imagePainter;
+
+  @override
+  void collectResidencyImages(List<ui.Image> images) {
+    if (_imagePainter case final ImageResidencyPainter painter) {
+      painter.collectResidencyImages(images);
+    }
+  }
+
   void _paintBackgroundImage(Canvas canvas, Rect rect, ImageConfiguration configuration) {
     if (_decoration.image == null) {
       return;

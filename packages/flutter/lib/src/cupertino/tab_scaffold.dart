@@ -11,6 +11,9 @@ library;
 
 import 'package:flutter/widgets.dart';
 
+import '../painting/image_residency.dart';
+import '../widgets/image_residency_page.dart';
+
 import 'bottom_tab_bar.dart';
 import 'colors.dart';
 import 'theme.dart';
@@ -412,11 +415,13 @@ class _TabSwitchingViewState extends State<_TabSwitchingView> {
   // disposed of, so when they are no longer needed, we move them to this list,
   // and dispose of them when we dispose of this widget.
   final List<FocusScopeNode> discardedNodes = <FocusScopeNode>[];
+  List<ValueNotifier<bool>>? _tabResidencyVisibilities;
 
   @override
   void initState() {
     super.initState();
     shouldBuildTab.addAll(List<bool>.filled(widget.tabCount, false));
+    _syncTabResidencyVisibilities();
   }
 
   @override
@@ -440,7 +445,27 @@ class _TabSwitchingViewState extends State<_TabSwitchingView> {
     } else if (lengthDiff < 0) {
       shouldBuildTab.removeRange(widget.tabCount, shouldBuildTab.length);
     }
+    _syncTabResidencyVisibilities();
     _focusActiveTab();
+  }
+
+  void _syncTabResidencyVisibilities() {
+    if (!ImageResidencyBridge.instance.enabled) {
+      return;
+    }
+    final List<ValueNotifier<bool>> visibilities = _tabResidencyVisibilities ??=
+        <ValueNotifier<bool>>[];
+    ImageResidencyBatch.run(() {
+      while (visibilities.length < widget.tabCount) {
+        visibilities.add(ValueNotifier<bool>(visibilities.length == widget.currentTabIndex));
+      }
+      // Keep trailing notifiers alive until State.dispose() because removed tab
+      // subtrees only unmount and call removeListener() during the subsequent
+      // build pass; setting their value to false releases leases immediately.
+      for (var index = 0; index < visibilities.length; index += 1) {
+        visibilities[index].value = index < widget.tabCount && index == widget.currentTabIndex;
+      }
+    });
   }
 
   // Will focus the active tab if the FocusScope above it has focus already. If
@@ -466,6 +491,12 @@ class _TabSwitchingViewState extends State<_TabSwitchingView> {
 
   @override
   void dispose() {
+    if (_tabResidencyVisibilities != null) {
+      for (final ValueNotifier<bool> visibility in _tabResidencyVisibilities!) {
+        visibility.dispose();
+      }
+      _tabResidencyVisibilities = null;
+    }
     for (final FocusScopeNode focusScopeNode in tabFocusNodes) {
       focusScopeNode.dispose();
     }
@@ -483,6 +514,14 @@ class _TabSwitchingViewState extends State<_TabSwitchingView> {
         final active = index == widget.currentTabIndex;
         shouldBuildTab[index] = active || shouldBuildTab[index];
 
+        final Widget tab = Builder(
+          builder: (BuildContext context) {
+            return shouldBuildTab[index]
+                ? widget.tabBuilder(context, index)
+                : const SizedBox.shrink();
+          },
+        );
+
         return HeroMode(
           enabled: active,
           child: Offstage(
@@ -491,13 +530,9 @@ class _TabSwitchingViewState extends State<_TabSwitchingView> {
               enabled: active,
               child: FocusScope(
                 node: tabFocusNodes[index],
-                child: Builder(
-                  builder: (BuildContext context) {
-                    return shouldBuildTab[index]
-                        ? widget.tabBuilder(context, index)
-                        : const SizedBox.shrink();
-                  },
-                ),
+                child: _tabResidencyVisibilities != null
+                    ? ImageResidencyPage(visibility: _tabResidencyVisibilities![index], child: tab)
+                    : tab,
               ),
             ),
           ),

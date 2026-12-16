@@ -19,11 +19,15 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../painting/image_residency.dart' show ImageResidencyBridge;
 import '../rendering/auto_fit_scale.dart' show RenderAutoFitScale;
+import '../rendering/image.dart' show updateRenderImageWithResidencyScope;
 import '../rendering/ohos_inspector.dart';
 import 'binding.dart';
 import 'debug.dart';
 import 'framework.dart';
+import 'image_residency_page.dart';
+import 'image_residency_scope.dart';
 import 'localizations.dart';
 import 'visibility.dart';
 import 'widget_span.dart';
@@ -4958,15 +4962,21 @@ class IndexedStack extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool residencyEnabled = ImageResidencyBridge.instance.enabled;
     final wrappedChildren = List<Widget>.generate(children.length, (int i) {
-      return Visibility(
-        visible: i == index,
+      final isVisible = i == index;
+      Widget child = Visibility(
+        visible: isVisible,
         maintainInteractivity: true,
         maintainSize: true,
         maintainState: true,
         maintainAnimation: true,
         child: children[i],
       );
+      if (residencyEnabled) {
+        child = ImageResidencyBoolPage(visible: isVisible, child: child);
+      }
+      return child;
     });
     return _RawIndexedStack(
       alignment: alignment,
@@ -7070,6 +7080,7 @@ class RawImage extends LeafRenderObjectWidget {
     );
     return RenderImage(
       image: image?.clone(),
+      imageResidencyBinding: ImageResidencyScope.of(context),
       debugImageLabel: debugImageLabel,
       width: width,
       height: height,
@@ -7098,8 +7109,12 @@ class RawImage extends LeafRenderObjectWidget {
       'Creator of a RawImage disposed of the image when the RawImage still '
       'needed it.',
     );
+    updateRenderImageWithResidencyScope(
+      renderObject,
+      image?.clone(),
+      ImageResidencyScope.of(context),
+    );
     renderObject
-      ..image = image?.clone()
       ..debugImageLabel = debugImageLabel
       ..width = width
       ..height = height
