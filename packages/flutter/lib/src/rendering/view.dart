@@ -19,6 +19,7 @@ import 'box.dart';
 import 'debug.dart';
 import 'layer.dart';
 import 'object.dart';
+import 'ohos_inspector.dart';
 
 /// The layout constraints for the root render object.
 @immutable
@@ -383,8 +384,13 @@ class RenderView extends RenderObject with RenderObjectWithChildMixin<RenderBox>
   /// [EnginePhase.flushSemantics] phase.
   void updateSemantics(ui.SemanticsUpdate update) {
     final SemanticsOwner? semanticsOwner = owner?.semanticsOwner;
-    if (semanticsOwner != null) {
-      SemanticsBinding.instance.sendOhosSemanticsAttributes(_view.viewId, semanticsOwner);
+    // OHOS only: the switch also keeps the collection off the other platforms.
+    if (ohosSemanticsEnabled && semanticsOwner != null) {
+      SemanticsBinding.instance.sendOhosSemanticsAttributes(
+        _view.viewId,
+        semanticsOwner,
+        ohosCollectInspectorAttributes(semanticsOwner),
+      );
     }
     _view.updateSemantics(update);
   }

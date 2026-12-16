@@ -23,6 +23,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../rendering/ohos_inspector.dart';
+
 import 'basic.dart';
 import 'framework.dart';
 import 'gesture_detector.dart';
@@ -1715,7 +1717,55 @@ class _RenderScrollSemantics extends RenderProxyBox {
       if (position.maxScrollExtent > position.minScrollExtent && allowImplicitScrolling) {
         config.onScrollToOffset = _onScrollToOffset;
       }
+      if (ohosSemanticsEnabled) {
+        config.scrollable = _ohosScrollable();
+      }
     }
+  }
+
+  // The OHOS Inspector's `scrollable`, following ArkUI: true as soon as the
+  // content can scroll, whether or not scrolling is enabled; Scroll, Grid and
+  // PageView viewports report true even when the content fits, while a
+  // list-like viewport whose content fits reports false.
+  bool _ohosScrollable() {
+    if (position.maxScrollExtent > position.minScrollExtent) {
+      return true;
+    }
+    for (
+      RenderObject? node = child;
+      node != null;
+      node = node is RenderObjectWithChildMixin ? node.child : null
+    ) {
+      if (node is OhosAlwaysScrollableViewport || node is RenderListWheelViewport) {
+        return true;
+      }
+      if (node is RenderViewportBase) {
+        // Scroll, Grid and PageView viewports, shrink-wrapping ones included.
+        var alwaysScrollable = false;
+        node.visitChildren((RenderObject sliver) {
+          if (sliver is RenderSliver && _ohosHasAlwaysScrollableSliver(sliver)) {
+            alwaysScrollable = true;
+          }
+        });
+        return alwaysScrollable;
+      }
+    }
+    return false;
+  }
+
+  // Whether [sliver] is a grid or fill sliver, directly or under padding or
+  // group slivers (PageView wraps its fill viewports in padding slivers).
+  static bool _ohosHasAlwaysScrollableSliver(RenderSliver sliver) {
+    if (sliver is RenderSliverGrid || sliver is RenderSliverFillViewport) {
+      return true;
+    }
+    var found = false;
+    sliver.visitChildren((RenderObject child) {
+      if (!found && child is RenderSliver) {
+        found = _ohosHasAlwaysScrollableSliver(child);
+      }
+    });
+    return found;
   }
 
   SemanticsNode? _innerNode;
@@ -1726,6 +1776,12 @@ class _RenderScrollSemantics extends RenderProxyBox {
     SemanticsConfiguration config,
     Iterable<SemanticsNode> children,
   ) {
+    if (ohosSemanticsEnabled && position.haveDimensions) {
+      // Recomputed here as well as when described: this render object is a
+      // semantics boundary, so a viewport replaced under it, a grid for a
+      // list say, leaves its configuration, and `scrollable` with it, stale.
+      config.scrollable = _ohosScrollable();
+    }
     if (children.isEmpty || !children.first.isTagged(RenderViewport.useTwoPaneSemantics)) {
       _innerNode = null;
       super.assembleSemanticsNode(node, config, children);

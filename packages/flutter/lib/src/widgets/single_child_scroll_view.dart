@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/rendering.dart';
+import '../rendering/ohos_inspector.dart';
 
 import 'basic.dart';
 import 'focus_manager.dart';
@@ -346,7 +347,7 @@ class _SingleChildViewportElement extends SingleChildRenderObjectElement
 
 class _RenderSingleChildViewport extends RenderBox
     with RenderObjectWithChildMixin<RenderBox>
-    implements RenderAbstractViewport {
+    implements RenderAbstractViewport, OhosAlwaysScrollableViewport {
   _RenderSingleChildViewport({
     AxisDirection axisDirection = AxisDirection.down,
     required ViewportOffset offset,

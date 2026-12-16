@@ -25,6 +25,7 @@ import 'package:flutter/semantics.dart';
 import 'binding.dart';
 import 'debug.dart';
 import 'layer.dart';
+import 'ohos_inspector.dart';
 
 export 'package:flutter/foundation.dart'
     show
@@ -1451,6 +1452,9 @@ base class PipelineOwner with DiagnosticableTreeMixin {
   void flushSemantics() {
     if (_semanticsOwner == null) {
       return;
+    }
+    if (_nodesNeedingSemanticsUpdate.isNotEmpty && ohosSemanticsEnabled) {
+      ohosSemanticsTreeRebuilt(_semanticsOwner!);
     }
     if (!kReleaseMode) {
       FlutterTimeline.startSync('SEMANTICS$_debugRootSuffixForTimelineEventNames');
@@ -3883,6 +3887,27 @@ abstract class RenderObject with DiagnosticableTreeMixin implements HitTestTarge
     // is not on the semantics tree.
     if (!kReleaseMode && _semantics.built) {
       return _semantics.cachedSemanticsNode;
+    }
+    return null;
+  }
+
+  /// The semantics node this render object's configuration ended up in during
+  /// the last semantics update: its own node, or the nearest ancestor's node
+  /// that absorbed it, up to the one that node is merged into when it is
+  /// merged into its parent, the only one the engine knows. Null when none
+  /// forms a node.
+  @internal
+  SemanticsNode? get ohosOwningSemanticsNode {
+    for (RenderObject? object = this; object != null; object = object.parent) {
+      if (object._semantics.built && object._semantics.cachedSemanticsNode != null) {
+        SemanticsNode node = object._semantics.cachedSemanticsNode!;
+        // A node merged into its parent has no node of its own on the engine
+        // side; the merge root's data already includes it.
+        while (node.isMergedIntoParent && node.parent != null) {
+          node = node.parent!;
+        }
+        return node;
+      }
     }
     return null;
   }

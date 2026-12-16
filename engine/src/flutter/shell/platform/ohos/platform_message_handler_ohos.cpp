@@ -6,6 +6,7 @@
  */
 
 #include "flutter/shell/platform/ohos/platform_message_handler_ohos.h"
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -20,13 +21,27 @@ constexpr char kInspectorSidecarChannel[] =
     "flutter/ohos_inspector_sidecar_experiment";
 constexpr size_t kInspectorSidecarMaxBytes = 1024 * 1024;
 constexpr size_t kInspectorSidecarMaxNodes = 10000;
+constexpr size_t kInspectorSidecarMaxSpansPerNode = 64;
+constexpr size_t kInspectorSidecarMaxBoxesPerNode = 64;
+// A rect is [left, top, right, bottom]: how many edges, and where each one is.
+constexpr size_t kInspectorRectEdges = 4;
+constexpr size_t kInspectorRectLeft = 0;
+constexpr size_t kInspectorRectTop = 1;
+constexpr size_t kInspectorRectRight = 2;
+constexpr size_t kInspectorRectBottom = 3;
+// A page that overflows is rejected on every update: warn once per this many.
+constexpr uint32_t kInspectorSidecarWarnInterval = 100;
 
-bool HasExactMembers(const rapidjson::Value& object,
-                     std::initializer_list<const char*> names) {
-  if (!object.IsObject() || object.MemberCount() != names.size()) {
+// JSON members must be exactly the required names plus any of the optional
+// ones; unknown or duplicated members reject the message.
+bool HasKnownMembers(const rapidjson::Value& object,
+                     std::initializer_list<const char*> required,
+                     std::initializer_list<const char*> optional) {
+  if (!object.IsObject() || object.MemberCount() < required.size() ||
+      object.MemberCount() > required.size() + optional.size()) {
     return false;
   }
-  for (const char* name : names) {
+  const auto is_named = [](const rapidjson::Value& object, const char* name) {
     size_t count = 0;
     for (auto member = object.MemberBegin(); member != object.MemberEnd();
          ++member) {
@@ -35,35 +50,180 @@ bool HasExactMembers(const rapidjson::Value& object,
         ++count;
       }
     }
-    if (count != 1) {
+    return count;
+  };
+  for (const char* name : required) {
+    if (is_named(object, name) != 1) {
+      return false;
+    }
+  }
+  for (const char* name : optional) {
+    if (is_named(object, name) > 1) {
+      return false;
+    }
+  }
+  for (auto member = object.MemberBegin(); member != object.MemberEnd();
+       ++member) {
+    const auto matches = [&member](const char* name) {
+      return member->name.GetStringLength() == std::strlen(name) &&
+             std::memcmp(member->name.GetString(), name, std::strlen(name)) ==
+                 0;
+    };
+    bool known = false;
+    for (const char* name : required) {
+      known = known || matches(name);
+    }
+    for (const char* name : optional) {
+      known = known || matches(name);
+    }
+    if (!known) {
       return false;
     }
   }
   return true;
 }
 
+bool HasExactMembers(const rapidjson::Value& object,
+                     std::initializer_list<const char*> names) {
+  return HasKnownMembers(object, names, {});
+}
+
+// A [left, top, right, bottom] rect of finite numbers.
+bool ParseInspectorRect(const rapidjson::Value& rect, SkRect* parsed) {
+  if (!rect.IsArray() || rect.Size() != kInspectorRectEdges) {
+    return false;
+  }
+  double edges[kInspectorRectEdges];
+  for (size_t i = 0; i < kInspectorRectEdges; ++i) {
+    const auto& edge = rect[i];
+    if (!edge.IsNumber() || !std::isfinite(edge.GetDouble())) {
+      return false;
+    }
+    edges[i] = edge.GetDouble();
+  }
+  *parsed =
+      SkRect::MakeLTRB(edges[kInspectorRectLeft], edges[kInspectorRectTop],
+                       edges[kInspectorRectRight], edges[kInspectorRectBottom]);
+  return true;
+}
+
+// Rich-text runs of one node: {"text", "fontSize"}, each with an optional rect.
+bool ParseInspectorTextSpans(const rapidjson::Value& spans,
+                             InspectorSidecarNode* parsed) {
+  if (!spans.IsArray() || spans.Size() > kInspectorSidecarMaxSpansPerNode) {
+    return false;
+  }
+  for (const auto& span : spans.GetArray()) {
+    // The paragraph rect is optional; text and fontSize are not.
+    if (!HasKnownMembers(span, {"text", "fontSize"}, {"rect"}) ||
+        !span["text"].IsString()) {
+      return false;
+    }
+    const auto& font_size = span["fontSize"];
+    if (!font_size.IsNull() &&
+        (!font_size.IsNumber() || !std::isfinite(font_size.GetDouble()) ||
+         font_size.GetDouble() < 0)) {
+      return false;
+    }
+    InspectorTextSpan text_span;
+    // GetStringLength keeps the text after an embedded NUL (from "\u0000").
+    text_span.text.assign(span["text"].GetString(),
+                          span["text"].GetStringLength());
+    text_span.fontSize =
+        font_size.IsNull() ? std::nan("") : font_size.GetDouble();
+    if (span.HasMember("rect") &&
+        !ParseInspectorRect(span["rect"], &text_span.rect)) {
+      return false;
+    }
+    text_span.hasRect = span.HasMember("rect");
+    parsed->spans.push_back(std::move(text_span));
+  }
+  return true;
+}
+
+bool ParseInspectorBoxes(const rapidjson::Value& boxes,
+                         InspectorSidecarNode* parsed) {
+  if (!boxes.IsArray() || boxes.Size() > kInspectorSidecarMaxBoxesPerNode) {
+    return false;
+  }
+  for (const auto& box : boxes.GetArray()) {
+    if (!HasExactMembers(box, {"rect", "backgroundColor"}) ||
+        !box["backgroundColor"].IsUint()) {
+      return false;
+    }
+    InspectorBox inspector_box;
+    if (!ParseInspectorRect(box["rect"], &inspector_box.rect)) {
+      return false;
+    }
+    inspector_box.backgroundColor =
+        static_cast<int64_t>(box["backgroundColor"].GetUint());
+    parsed->boxes.push_back(inspector_box);
+  }
+  return true;
+}
+
+// The base members are there or null, and typed: fontSize a finite,
+// non-negative number, backgroundColor an unsigned integer, "span" and
+// "scrollable" booleans.
+bool HasValidSidecarMemberTypes(const rapidjson::Value& node) {
+  const auto& font_size = node["fontSize"];
+  if (!font_size.IsNull() &&
+      (!font_size.IsNumber() || !std::isfinite(font_size.GetDouble()) ||
+       font_size.GetDouble() < 0)) {
+    return false;
+  }
+  const auto& background_color = node["backgroundColor"];
+  if (!background_color.IsNull() && !background_color.IsUint()) {
+    return false;
+  }
+  if (node.HasMember("span") && !node["span"].IsBool()) {
+    return false;
+  }
+  return !node.HasMember("scrollable") || node["scrollable"].IsBool();
+}
+
 bool ParseInspectorSidecarNode(const rapidjson::Value& node,
                                std::unordered_set<int32_t>& ids,
                                InspectorSidecarNode* parsed) {
-  if (!HasExactMembers(node, {"id", "fontSize", "backgroundColor"}) ||
+  // "spans", "span", "scrollable", "boxes" and "rect" are optional; the base
+  // members are not.
+  if (!HasKnownMembers(node, {"id", "fontSize", "backgroundColor"},
+                       {"spans", "span", "scrollable", "boxes", "rect"}) ||
       !node["id"].IsInt() || node["id"].GetInt() < 0 ||
       !ids.insert(node["id"].GetInt()).second) {
     return false;
   }
-  const auto& font_size = node["fontSize"];
-  const auto& background_color = node["backgroundColor"];
-  if ((!font_size.IsNull() &&
-       (!font_size.IsNumber() || !std::isfinite(font_size.GetDouble()) ||
-        font_size.GetDouble() < 0)) ||
-      (!background_color.IsNull() && !background_color.IsUint())) {
+  if (!HasValidSidecarMemberTypes(node)) {
     return false;
   }
+  const auto& font_size = node["fontSize"];
+  const auto& background_color = node["backgroundColor"];
+  const int8_t kUnset = -1;
+  const int8_t kFalse = 0;
+  const int8_t kTrue = 1;
   *parsed = {node["id"].GetInt(),
              font_size.IsNull() ? std::nan("") : font_size.GetDouble(),
              background_color.IsNull()
                  ? -1
-                 : static_cast<int64_t>(background_color.GetUint())};
-  return true;
+                 : static_cast<int64_t>(background_color.GetUint()),
+             {},
+             node.HasMember("span") && node["span"].GetBool(),
+             !node.HasMember("scrollable")
+                 ? kUnset
+                 : (node["scrollable"].GetBool() ? kTrue : kFalse),
+             {}};
+  // The rect of a Span node's paragraph, which the Inspector shows it over:
+  // only a Span node carries one.
+  if (node.HasMember("rect")) {
+    if (!parsed->is_span || !ParseInspectorRect(node["rect"], &parsed->rect)) {
+      return false;
+    }
+    parsed->has_rect = true;
+  }
+  return (!node.HasMember("spans") ||
+          ParseInspectorTextSpans(node["spans"], parsed)) &&
+         (!node.HasMember("boxes") ||
+          ParseInspectorBoxes(node["boxes"], parsed));
 }
 
 }  // namespace
@@ -168,7 +328,20 @@ void PlatformMessageHandlerOHOS::HandleInspectorSidecar(
       }
     });
   } else {
-    FML_DLOG(WARNING) << "Rejected invalid OHOS inspector sidecar";
+    // Worth a warning: the framework cannot tell a dropped message from an
+    // applied one. Throttled, since a page that overflows does so on every
+    // update.
+    static std::atomic<uint32_t> rejections{0};
+    if (rejections.fetch_add(1) % kInspectorSidecarWarnInterval == 0) {
+      const std::string bytes = std::to_string(data.GetSize()) + " bytes";
+      const char* reason = "malformed";
+      if (data.GetSize() > kInspectorSidecarMaxBytes) {
+        reason = "oversized";
+      }
+      const std::string message = std::string("Rejected ") + reason +
+                                  " OHOS inspector sidecar: " + bytes;
+      FML_LOG(WARNING) << message;
+    }
   }
   if (auto response = message.response()) {
     response->CompleteEmpty();

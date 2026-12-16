@@ -9,6 +9,7 @@
 
 #include <arkui/native_interface_accessibility.h>
 #include <stdint.h>
+#include <cmath>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -37,6 +38,26 @@ class OHWidgetName {
   static constexpr const char* kSwitchWidgetName = "Toggle";
   static constexpr const char* kSeekbarWidgetName = "SeekBar";
   static constexpr const char* kRootWidgetName = "root";
+};
+
+// One rich-text run reported via the OHOS Inspector sidecar. Like the Span
+// children of an ArkUI Text, a run carries only its own text and is laid out
+// within its paragraph's rect.
+struct InspectorTextSpan {
+  std::string text;
+  double fontSize = std::nan("");
+  // The paragraph's bounds in the coordinate space of the semantics tree;
+  // absent for a run whose node carries the rect itself.
+  SkRect rect = SkRect::MakeEmpty();
+  bool hasRect = false;
+};
+
+// A colored or decorated box the framework reports for the OHOS Inspector as
+// a synthetic child node of the node that absorbed it, with its bounds in the
+// coordinate space of the semantics tree and its #AARRGGBB color (-1 unset).
+struct InspectorBox {
+  SkRect rect = SkRect::MakeEmpty();
+  int64_t backgroundColor = -1;
 };
 
 struct SemanticsNodeExtend : flutter::SemanticsNode {
@@ -91,6 +112,19 @@ struct SemanticsNodeExtend : flutter::SemanticsNode {
   // NaN / -1 mean "not set".
   double fontSize = std::nan("");
   int64_t backgroundColor = -1;
+  // Rich-text runs of this node, shown as virtual child nodes.
+  std::vector<InspectorTextSpan> textSpans;
+  // Boxes shown as synthetic child nodes of this node.
+  std::vector<InspectorBox> boxes;
+  // Whether this node is a text run the framework split into a real node
+  // (shown as a Span), and the ArkUI-style scrollable override (-1 unset).
+  bool isTextSpan = false;
+  int8_t scrollable = -1;
+  // For a Span node, the bounds of its paragraph in the coordinate space of
+  // the semantics tree: a Span highlights its whole paragraph, like a native
+  // one does.
+  bool hasParagraphRect = false;
+  SkRect paragraphRect = SkRect::MakeEmpty();
   ArkUI_AccessibilityElementInfo* elementInfoOHOS = nullptr;
   const char* componentType = OHWidgetName::kOtherWidgetName;
   std::vector<ArkUI_AccessibleAction> ohActions;

@@ -16,6 +16,13 @@ struct InspectorSidecarNode {
   int32_t id;
   double font_size;
   int64_t background_color;
+  std::vector<InspectorTextSpan> spans;
+  bool is_span = false;
+  int8_t scrollable = -1;
+  std::vector<InspectorBox> boxes;
+  // For a Span node, the bounds of its paragraph.
+  bool has_rect = false;
+  SkRect rect = SkRect::MakeEmpty();
 };
 
 struct InspectorSidecarUpdate {
@@ -74,6 +81,9 @@ class SemanticsBridge {
   void OnAccessibilityNavigation(bool is_nav);
 
  private:
+  // Applies the sidecar values that arrived before their nodes existed.
+  void ApplyPendingSidecarNodes();
+
   bool has_sidecar_order_ = false;
   uint64_t sidecar_epoch_ = 0;
   uint64_t sidecar_sequence_ = 0;

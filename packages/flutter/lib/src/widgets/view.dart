@@ -14,6 +14,7 @@ import 'dart:ui'
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 
+import '../rendering/ohos_inspector.dart';
 import 'binding.dart';
 import 'focus_manager.dart';
 import 'focus_scope.dart';
@@ -479,8 +480,13 @@ class _RawViewElement extends RenderTreeRootElement {
   void _handleSemanticsUpdate(SemanticsUpdate update) {
     final FlutterView view = (widget as _RawViewInternal).view;
     final SemanticsOwner? semanticsOwner = _effectivePipelineOwner.semanticsOwner;
-    if (semanticsOwner != null) {
-      SemanticsBinding.instance.sendOhosSemanticsAttributes(view.viewId, semanticsOwner);
+    // OHOS only: the switch also keeps the collection off the other platforms.
+    if (ohosSemanticsEnabled && semanticsOwner != null) {
+      SemanticsBinding.instance.sendOhosSemanticsAttributes(
+        view.viewId,
+        semanticsOwner,
+        ohosCollectInspectorAttributes(semanticsOwner),
+      );
     }
     view.updateSemantics(update);
   }

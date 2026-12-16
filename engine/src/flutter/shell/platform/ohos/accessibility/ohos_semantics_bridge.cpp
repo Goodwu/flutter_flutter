@@ -15,6 +15,19 @@ namespace {
 
 constexpr size_t kMaxPendingSidecarNodes = 10000;
 
+// Copies the framework-reported Inspector attributes onto [node].
+void ApplySidecarNode(SemanticsNodeExtend& node,
+                      const InspectorSidecarNode& value) {
+  node.fontSize = value.font_size;
+  node.backgroundColor = value.background_color;
+  node.textSpans = value.spans;
+  node.isTextSpan = value.is_span;
+  node.hasParagraphRect = value.has_rect;
+  node.paragraphRect = value.rect;
+  node.scrollable = value.scrollable;
+  node.boxes = value.boxes;
+}
+
 }  // namespace
 
 void SemanticsBridge::ApplyInspectorSidecar(
@@ -36,8 +49,7 @@ void SemanticsBridge::ApplyInspectorSidecar(
   for (const auto& value : update.nodes) {
     auto* node = tree_.FindNodeById(value.id);
     if (node) {
-      node->fontSize = value.font_size;
-      node->backgroundColor = value.background_color;
+      ApplySidecarNode(*node, value);
     } else if (pending_sidecar_nodes_.size() < kMaxPendingSidecarNodes ||
                pending_sidecar_nodes_.count(value.id)) {
       pending_sidecar_nodes_[value.id] = value;
@@ -61,18 +73,21 @@ void SemanticsBridge::ResetInspectorSidecar() {
   PublishInspectorSnapshot(this);
 }
 
-void SemanticsBridge::UpdateNodeTree(flutter::SemanticsNodeUpdates& nodes) {
-  auto update_nodes = tree_.UpdateWithNodes(nodes);
+void SemanticsBridge::ApplyPendingSidecarNodes() {
   for (auto it = pending_sidecar_nodes_.begin();
        it != pending_sidecar_nodes_.end();) {
     if (auto* node = tree_.FindNodeById(it->first)) {
-      node->fontSize = it->second.font_size;
-      node->backgroundColor = it->second.background_color;
+      ApplySidecarNode(*node, it->second);
       it = pending_sidecar_nodes_.erase(it);
     } else {
       ++it;
     }
   }
+}
+
+void SemanticsBridge::UpdateNodeTree(flutter::SemanticsNodeUpdates& nodes) {
+  auto update_nodes = tree_.UpdateWithNodes(nodes);
+  ApplyPendingSidecarNodes();
   PublishInspectorSnapshot(this);
 
   for (auto node : update_nodes) {

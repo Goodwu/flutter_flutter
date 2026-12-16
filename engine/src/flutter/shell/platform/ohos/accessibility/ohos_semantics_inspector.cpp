@@ -15,6 +15,7 @@
 #include <format>
 #include <iomanip>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <unordered_map>
@@ -32,12 +33,20 @@ constexpr size_t kInspectorMaxRetainedContexts = 1024;
 constexpr size_t kInspectorMaxNodes = 100000;
 constexpr int32_t kInspectorMaxDepth = 512;
 constexpr int kInspectorRectDecimalPlaces = 2;
+constexpr int kInspectorFontSizeDigits = 1;
 // ArkUI rejects inspector subtree payloads larger than 4 MiB
 // (INSPECTOR_EXTERNAL_SUBTREE_MAX_BYTES, arkui_ace_engine
 // frameworks/core/components_ng/base/inspector_external_subtree.cpp); the
 // budget keeps a margin so the finalized array stays under the limit.
 constexpr size_t kInspectorMaxJsonBytes = 4194304;
 constexpr size_t kInspectorJsonByteBudget = kInspectorMaxJsonBytes - 4096;
+// Rich-text runs are emitted as virtual children of their paragraph node.
+// Their ids are negative so they never collide with real semantics ids:
+// -(parent.id + 1) * stride - index. Paragraphs with ids beyond the stride
+// budget get no run nodes.
+constexpr int32_t kInspectorSpanIdStride = 1000;
+constexpr int32_t kInspectorMaxParentIdForSpans =
+    std::numeric_limits<int32_t>::max() / kInspectorSpanIdStride - 1;
 
 void EscapeJsonString(const std::string& input, std::string& out) {
   for (const char raw : input) {
@@ -87,6 +96,16 @@ void AppendRect(const SkRect& bounds, std::string& out) {
   out += rect.str();
 }
 
+// `"fontSize": <value>` formatted like AppendRect, in the classic locale.
+std::string FontSizeAttribute(double font_size) {
+  std::ostringstream font_size_attribute;
+  font_size_attribute.imbue(std::locale::classic());
+  font_size_attribute << std::fixed;
+  font_size_attribute << std::setprecision(kInspectorFontSizeDigits);
+  font_size_attribute << "\"fontSize\": " << font_size;
+  return font_size_attribute.str();
+}
+
 void AppendAttrs(SemanticsNodeExtend& node, std::string& out) {
   out += "\"$attrs\": {";
   bool first = true;
@@ -109,14 +128,13 @@ void AppendAttrs(SemanticsNodeExtend& node, std::string& out) {
   out += node.IsClickable() ? "true" : "false";
   comma();
   out += "\"scrollable\": ";
-  out += node.IsScrollable() ? "true" : "false";
+  // The framework decides like ArkUI when it reports an override.
+  out += (node.scrollable >= 0 ? node.scrollable == 1 : node.IsScrollable())
+             ? "true"
+             : "false";
   if (!std::isnan(node.fontSize)) {
     comma();
-    std::ostringstream font_size;
-    font_size.imbue(std::locale::classic());
-    font_size << "\"fontSize\": " << std::fixed << std::setprecision(1)
-              << node.fontSize;
-    out += font_size.str();
+    out += FontSizeAttribute(node.fontSize);
   }
   if (node.backgroundColor != kInspectorBackgroundColorUnset) {
     comma();
@@ -148,38 +166,154 @@ struct SerializeState {
   bool truncated = false;
 };
 
-void SerializeNode(const InspectorTreeSource& source,
-                   SemanticsNodeExtend& node,
-                   int32_t depth,
-                   SerializeState& state,
-                   std::string& out) {
-  if (state.node_count >= kInspectorMaxNodes || depth > kInspectorMaxDepth ||
+// Appends `$type`, `$ID`, `type`, `$rect` and `$debugLine` for one node and
+// returns the byte range of its `$rect`, to be recorded once the node is kept.
+InspectorRectSpan AppendNodeHeader(const std::string& type,
+                                   int32_t id,
+                                   const SkRect& bounds,
+                                   std::string& out) {
+  out += "{\"$type\": \"";
+  EscapeJsonString(type, out);
+  out += "\",\"$ID\": ";
+  out += std::to_string(id);
+  out += ",\"type\": \"build-in\",";
+  const size_t rect_start = out.size();
+  AppendRect(bounds, out);
+  const size_t rect_end = out.size();
+  out += ",\"$debugLine\": \"\",";
+  return {rect_start, rect_end, bounds};
+}
+
+// Synthetic box nodes take the second half of a parent's id stride, after the
+// at most 64 runs and 64 boxes the sidecar accepts per node.
+constexpr int32_t kInspectorBoxIdBase = kInspectorSpanIdStride / 2;
+
+// A rich-text run, emitted as a virtual child of the node that holds it. Like
+// an ArkUI Span, it carries only its own text and is laid out within its
+// paragraph's rect.
+void SerializeSpanNode(const SemanticsNodeExtend& parent,
+                       const InspectorTextSpan& span,
+                       int32_t index,
+                       SerializeState& state,
+                       std::string& out) {
+  if (state.node_count >= kInspectorMaxNodes ||
       out.size() >= kInspectorJsonByteBudget) {
     state.truncated = true;
     return;
   }
-  ++state.node_count;
-
   const size_t node_start = out.size();
-  out += "{\"$type\": \"";
-  EscapeJsonString(std::string(node.componentType), out);
-  out += "\",\"$ID\": ";
-  out += std::to_string(node.id);
-  out += ",\"type\": \"build-in\",";
-  const size_t rect_start = out.size();
-  AppendRect(node.absoluteRect, out);
-  const size_t rect_end = out.size();
-  out += ",\"$debugLine\": \"\",";
-  AppendAttrs(node, out);
+  ++state.node_count;
+  const InspectorRectSpan rect = AppendNodeHeader(
+      "Span", -(parent.id + 1) * kInspectorSpanIdStride - index,
+      span.hasRect ? span.rect : parent.absoluteRect, out);
+  out += "\"$attrs\": {\"text\": \"";
+  EscapeJsonString(span.text, out);
+  out += "\",\"clickable\": false,\"scrollable\": false";
+  if (!std::isnan(span.fontSize)) {
+    out += ",";
+    out += FontSizeAttribute(span.fontSize);
+  }
+  out += "},\"$children\": []}";
   if (out.size() > kInspectorJsonByteBudget) {
     out.resize(node_start);
     state.truncated = true;
     return;
   }
   if (state.rects) {
-    state.rects->push_back({rect_start, rect_end, node.absoluteRect});
+    state.rects->push_back(rect);
   }
-  out += ",\"$children\": [";
+}
+
+// A box the framework reported for the Inspector, emitted as a synthetic child
+// of the node that absorbed it, with its own rect and background color.
+void SerializeBoxNode(const SemanticsNodeExtend& parent,
+                      const InspectorBox& box,
+                      int32_t index,
+                      SerializeState& state,
+                      std::string& out) {
+  if (state.node_count >= kInspectorMaxNodes ||
+      out.size() >= kInspectorJsonByteBudget) {
+    state.truncated = true;
+    return;
+  }
+  const size_t node_start = out.size();
+  ++state.node_count;
+  const InspectorRectSpan rect = AppendNodeHeader(
+      OHWidgetName::kOtherWidgetName,
+      -(parent.id + 1) * kInspectorSpanIdStride - kInspectorBoxIdBase - index,
+      box.rect, out);
+  out += "\"$attrs\": {\"clickable\": false,\"scrollable\": false";
+  if (box.backgroundColor >= 0) {
+    out += ",\"backgroundColor\": \"#";
+    std::format_to(std::back_inserter(out), "{:08X}",
+                   static_cast<uint32_t>(box.backgroundColor));
+    out += "\"";
+  }
+  out += "},\"$children\": []}";
+  if (out.size() > kInspectorJsonByteBudget) {
+    out.resize(node_start);
+    state.truncated = true;
+    return;
+  }
+  if (state.rects) {
+    state.rects->push_back(rect);
+  }
+}
+
+void SerializeNode(const InspectorTreeSource& source,
+                   SemanticsNodeExtend& node,
+                   int32_t depth,
+                   SerializeState& state,
+                   std::string& out);
+
+// The virtual children of [node]: its rich-text runs, then its boxes, after
+// the real children when [preceded_by_real_children]. A truncated child emits
+// nothing: the pending separator is rolled back so the array keeps valid JSON
+// (no empty slots, no trailing comma).
+void AppendVirtualNodes(SemanticsNodeExtend& node,
+                        SerializeState& state,
+                        bool preceded_by_real_children,
+                        std::string& out) {
+  if (node.id > kInspectorMaxParentIdForSpans) {
+    return;
+  }
+  const char* separator = preceded_by_real_children ? "," : "";
+  const auto append = [&out, &separator](const auto& emit) {
+    const size_t before = out.size();
+    out += separator;
+    emit();
+    if (out.size() == before + (separator[0] != '\0' ? 1 : 0)) {
+      // Truncated: the caps are global, so the remaining entries would go too.
+      out.resize(before);
+      return false;
+    }
+    separator = ",";
+    return true;
+  };
+  for (size_t i = 0; i < node.textSpans.size(); ++i) {
+    if (!append([&node, &i, &state, &out] {
+          SerializeSpanNode(node, node.textSpans[i], static_cast<int32_t>(i),
+                            state, out);
+        })) {
+      break;
+    }
+  }
+  for (size_t i = 0; i < node.boxes.size(); ++i) {
+    if (!append([&node, &i, &state, &out] {
+          SerializeBoxNode(node, node.boxes[i], static_cast<int32_t>(i), state,
+                           out);
+        })) {
+      break;
+    }
+  }
+}
+
+// The `$children` array: real children first, then the virtual ones.
+void AppendChildren(const InspectorTreeSource& source,
+                    SemanticsNodeExtend& node,
+                    int32_t depth,
+                    SerializeState& state,
+                    std::string& out) {
   const char* separator = "";
   for (const int32_t child_id : source.ChildIdsInTraversalOrder(node)) {
     // Self-references are skipped; longer cycles are bounded by the caps.
@@ -201,6 +335,44 @@ void SerializeNode(const InspectorTreeSource& source,
     }
     separator = ",";
   }
+  // The virtual nodes follow the real ones in the same array, so they open
+  // with a separator when any real child was emitted.
+  AppendVirtualNodes(node, state, separator[0] != '\0', out);
+}
+
+void SerializeNode(const InspectorTreeSource& source,
+                   SemanticsNodeExtend& node,
+                   int32_t depth,
+                   SerializeState& state,
+                   std::string& out) {
+  if (state.node_count >= kInspectorMaxNodes || depth > kInspectorMaxDepth ||
+      out.size() >= kInspectorJsonByteBudget) {
+    state.truncated = true;
+    return;
+  }
+  ++state.node_count;
+
+  const size_t node_start = out.size();
+  // A text run the framework split into a real node shows as an ArkUI Span,
+  // over the rect of its paragraph when the framework reports one.
+  SkRect bounds = node.absoluteRect;
+  if (node.isTextSpan && node.hasParagraphRect) {
+    bounds = node.paragraphRect;
+  }
+  const InspectorRectSpan rect = AppendNodeHeader(
+      node.isTextSpan ? std::string("Span") : std::string(node.componentType),
+      node.id, bounds, out);
+  AppendAttrs(node, out);
+  if (out.size() > kInspectorJsonByteBudget) {
+    out.resize(node_start);
+    state.truncated = true;
+    return;
+  }
+  if (state.rects) {
+    state.rects->push_back(rect);
+  }
+  out += ",\"$children\": [";
+  AppendChildren(source, node, depth, state, out);
   out += "]}";
 }
 
