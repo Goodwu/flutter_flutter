@@ -134,7 +134,7 @@ class OverlayEntry implements Listenable {
 
   // Image residency fact. This follows the existing opaque-entry
   // decision; it does not inspect images, layers, or drawing commands.
-  final ValueNotifier<bool>? _imageResidencyMayBeVisible = ImageResidencyBridge.instance.enabled
+  ValueNotifier<bool>? _imageResidencyMayBeVisible = ImageResidencyBridge.instance.enabled
       ? ValueNotifier<bool>(true)
       : null;
 
@@ -270,6 +270,7 @@ class OverlayEntry implements Listenable {
     assert(!mounted);
     if (_disposedByOwner) {
       _imageResidencyMayBeVisible?.dispose();
+      _imageResidencyMayBeVisible = null;
       _overlayEntryStateNotifier?.dispose();
       _overlayEntryStateNotifier = null;
     }
@@ -302,6 +303,7 @@ class OverlayEntry implements Listenable {
       // _didUnmount, to allow notifications to occur until the entry is
       // unmounted.
       _imageResidencyMayBeVisible?.dispose();
+      _imageResidencyMayBeVisible = null;
       _overlayEntryStateNotifier?.dispose();
       _overlayEntryStateNotifier = null;
     }
