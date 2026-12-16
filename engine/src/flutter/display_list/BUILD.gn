@@ -147,6 +147,16 @@ source_set("display_list") {
     "utils/dl_receiver_utils.h",
   ]
 
+  if (is_ohos) {
+    sources += [
+      "image/image_pin_policy.h",
+      "image/image_pin_registry.cc",
+      "image/image_pin_registry.h",
+      "image/image_pin_resource.cc",
+      "image/image_pin_resource.h",
+    ]
+  }
+
   public_configs = [ ":display_list_config" ]
 
   public_deps = [
