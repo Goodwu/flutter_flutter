@@ -88,6 +88,9 @@ export const nativeInit: (
  */
 export const nativeAttach: (napi: FlutterNapi) => number;
 
+export const nativeSetImageResidencyHostVisible:
+  (nativeShellHolderId: number, viewId: number, visible: boolean, napi?: FlutterNapi) => void;
+
 /**
  * Spawns a new Flutter shell instance.
  * @param nativeSpawningShellId - The ID of the spawning shell, or null for a new shell

@@ -27,6 +27,7 @@ import window from '@ohos.window';
 import TouchEventProcessor from '../ohos/TouchEventProcessor';
 import BuildProfile from '../../../../../BuildProfile';
 import { Action } from '../engine/systemchannels/AccessibilityChannel';
+import ImageResidencyNapiHost from './ImageResidencyNapiHost';
 
 const TAG = "FlutterNapi";
 // Native stores the refresh rate as an int32 and asserts that it is positive.
@@ -160,6 +161,22 @@ export default class FlutterNapi {
    * (lazily evaluated per call). null = not wired (skip stays in effect).
    */
   private textureTouchArbiter: (() => boolean) | null = null;
+  private readonly imageResidency = new ImageResidencyNapiHost(
+    (): number | null => this.nativeShellHolderId,
+    (holderId: number, viewId: number, visible: boolean): void => {
+      flutter.nativeSetImageResidencyHostVisible?.(holderId, viewId, visible, this);
+    },
+  );
+
+  getImageResidency(): ImageResidencyNapiHost {
+    return this.imageResidency;
+  }
+
+  private setAttachedShellHolder(holderId: number): void {
+    this.imageResidency.beforeAttach();
+    this.nativeShellHolderId = holderId;
+    this.imageResidency.onAttached();
+  }
 
   /**
    * Updates the refresh rate for the Flutter engine. A rate the native engine
@@ -308,7 +325,7 @@ export default class FlutterNapi {
       return;
     }
     if (this.nativeShellHolderId == null) {
-      this.nativeShellHolderId = flutter.nativeAttach(this);
+      this.setAttachedShellHolder(flutter.nativeAttach(this));
     }
     Log.d(TAG, "nativeShellHolderId=" + this.nativeShellHolderId);
   }
@@ -633,7 +650,7 @@ export default class FlutterNapi {
     let shellHolderId: number =
       flutter.nativeSpawn(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction, initialRoute,
         entrypointArgs, flutterNapi);
-    flutterNapi.nativeShellHolderId = shellHolderId;
+    flutterNapi.setAttachedShellHolder(shellHolderId);
     flutterNapi.isRunningDart = this.isRunningDart;
     flutterNapi.isDisplayingFlutterUi = false;
     flutterNapi.isPreloadedFlutterUi = false;
@@ -659,7 +676,7 @@ export default class FlutterNapi {
     let flutterNapi = new FlutterNapi();
     return flutter.nativeSpawnAsync(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction,
       initialRoute, entrypointArgs, flutterNapi).then((shellHolderId: number) => {
-      flutterNapi.nativeShellHolderId = shellHolderId;
+      flutterNapi.setAttachedShellHolder(shellHolderId);
       flutterNapi.isRunningDart = this.isRunningDart;
       flutterNapi.isDisplayingFlutterUi = false;
       flutterNapi.isPreloadedFlutterUi = false;
@@ -685,7 +702,7 @@ export default class FlutterNapi {
     let shellHolderId: number =
       flutter.nativeSpawn(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction, initialRoute,
         entrypointArgs, flutterNapi);
-    flutterNapi.nativeShellHolderId = shellHolderId;
+    flutterNapi.setAttachedShellHolder(shellHolderId);
     flutterNapi.isRunningDart = this.isRunningDart;
     flutterNapi.isDisplayingFlutterUi = false;
     flutterNapi.isPreloadedFlutterUi = false;
@@ -852,6 +869,7 @@ export default class FlutterNapi {
    * window host when Dart closes it (controller.destroy()). */
   destroyWindowHost(viewId: number): void {
     Log.d(TAG, `destroyWindowHost viewId=${viewId}`);
+    this.imageResidency.forgetView(viewId);
     const host = FlutterManager.getInstance().getHostWindowByView(viewId);
     if (!host) {
       Log.w(TAG, `destroyWindowHost: no host for ${viewId} (already closed?)`);
@@ -1278,8 +1296,10 @@ export default class FlutterNapi {
       Log.e(TAG, "detachFromNativeAndReleaseResources this.nativeShellHolderId = " + this.nativeShellHolderId)
       return;
     }
-    flutter.nativeDestroy(this.nativeShellHolderId!!);
+    const shellHolderId = this.nativeShellHolderId;
     this.nativeShellHolderId = null;
+    this.imageResidency.clearBindings();
+    flutter.nativeDestroy(shellHolderId);
     this.isRunningDart = false;
     this.isDisplayingFlutterUi = false;
     this.isPreloadedFlutterUi = false;
@@ -1298,12 +1318,24 @@ export default class FlutterNapi {
     // destroy so any concurrent native calls guarded by isAttached() short out
     // and cannot race with the worker thread tearing down the shell holder.
     const shellHolderId = this.nativeShellHolderId!!;
+    const generation = this.imageResidency.getAttachGeneration();
     this.nativeShellHolderId = null;
     return flutter.nativeDestroyAsync(shellHolderId).then(() => {
+      if (this.imageResidency.getAttachGeneration() !== generation || this.nativeShellHolderId !== null) {
+        return;
+      }
+      this.imageResidency.clearBindings();
       this.isRunningDart = false;
       this.isDisplayingFlutterUi = false;
       this.isPreloadedFlutterUi = false;
       this.readyForHandleMessage = false;
+    }).catch((error: Error) => {
+      // Native restores the holder registration when async queue setup fails;
+      // restore the JS holder id so the caller can retry destruction cleanly.
+      if (this.imageResidency.getAttachGeneration() === generation && this.nativeShellHolderId === null) {
+        this.nativeShellHolderId = shellHolderId;
+      }
+      throw error;
     });
   }
 
