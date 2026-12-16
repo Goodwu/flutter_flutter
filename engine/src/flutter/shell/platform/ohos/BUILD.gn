@@ -868,7 +868,20 @@ if (target_cpu == "x64" || target_cpu == "arm64") {
 action("embedding_hars") {
   script = "//flutter/attachment/scripts/ohos_create_flutter_har.py"
 
-  inputs = []
+  inputs = [
+    "flutter_embedding/flutter/index.ets",
+    "flutter_embedding/flutter/src/main/cpp/types/libflutter/index.d.ets",
+    "flutter_embedding/flutter/src/main/ets/embedding/engine/FlutterEngine.ets",
+    "flutter_embedding/flutter/src/main/ets/embedding/engine/FlutterNapi.ets",
+    "flutter_embedding/flutter/src/main/ets/embedding/engine/ImageResidencyNapiHost.ets",
+    "flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterEntry.ets",
+    "flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterPage.ets",
+    "flutter_embedding/flutter/src/main/ets/view/FlutterView.ets",
+    "flutter_embedding/flutter/src/main/ets/view/ImagePinHost.ets",
+    "flutter_embedding/flutter/src/main/ets/view/ImagePinHostObserver.ets",
+    "flutter_embedding/flutter/src/main/ets/view/ImagePinPageSurface.ets",
+    "flutter_embedding/flutter/src/main/ets/view/ImagePinViewController.ets",
+  ]
   outputs = [ "$embedding_har_path" ]
 
   args = [

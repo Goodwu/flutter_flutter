@@ -5,6 +5,7 @@
 */
 
 import Log from '../../util/Log';
+import { ImagePinPageBinder } from '../../view/ImagePinPageSurface';
 import { FlutterView } from '../../view/FlutterView';
 import FlutterManager from './FlutterManager';
 import { DVModel, DVModelChildren, DynamicView } from '../../view/DynamicView/dynamicView';
@@ -32,6 +33,10 @@ struct FlutterSurface {
   /** When true, keep the main XComponent background transparent (HCPP hole-punch). */
   @Prop forceTransparentBackground: boolean = false;
   @Prop defaultFocusOnTouch: boolean = false;
+
+  onHostMounted: () => number = () => 0;
+  onHostDestroyed: (token: number) => void = () => {};
+  private imageHostToken: number = 0;
 
   private surfaceLifecycleToken: number = 0;
   private flutterView?: FlutterView | null;
@@ -71,9 +76,18 @@ struct FlutterSurface {
           )
         }
         Log.d(TAG, "XComponent onLoad ");
+        if (this.imageHostToken !== 0) {
+          this.onHostDestroyed(this.imageHostToken);
+        }
+        this.imageHostToken = this.onHostMounted();
       })
       .onDestroy(() => {
         Log.d(TAG, "XComponent onDestroy ");
+        if (this.imageHostToken !== 0) {
+          const token = this.imageHostToken;
+          this.imageHostToken = 0;
+          this.onHostDestroyed(token);
+        }
         this.flutterView?.onSurfaceDestroyed(this.surfaceLifecycleToken)
         this.flutterView = null;
       })
@@ -204,7 +218,7 @@ export struct FlutterPage {
   /** Safe area types to expand, or undefined for default. */
   @Prop safeAreaTypes: SafeAreaType[] | undefined = [];
   /** The unique identifier for the XComponent view. */
-  @Prop viewId: string = ""
+  @Prop @Watch('onViewIdChanged') viewId: string = ""
   /** The XComponent type for rendering. */
   @Prop xComponentType: XComponentType = XComponentType.SURFACE
   /**
@@ -223,10 +237,12 @@ export struct FlutterPage {
 
   @Prop shouldPauseWhenInvisible: boolean = true;
 
-  private modifier: StackModifier = new StackModifier(
+  @State private modifier: StackModifier = new StackModifier(
     this.shouldPauseWhenInvisible,
     this.flutterView
   )
+
+  private readonly imagePinBinder = new ImagePinPageBinder();
 
   /**
    * Empty builder function used as default.
@@ -277,7 +293,11 @@ export struct FlutterPage {
       firstFrameDisplayed: this.firstFrameDisplayed,
       xComponentColor: this.xComponentColor,
       forceTransparentBackground: this.hybridCompositionEnabled,
-      defaultFocusOnTouch: this.defaultFocusOnTouch
+      defaultFocusOnTouch: this.defaultFocusOnTouch,
+      onHostMounted: () => this.imagePinBinder.onMounted(
+        this.viewId, () => this.getUIContext(),
+        (view, area, applied) => this.updateImageModifier(view, area, applied)),
+      onHostDestroyed: (token: number) => this.imagePinBinder.onDestroyed(token)
     })
   }
 
@@ -527,8 +547,23 @@ export struct FlutterPage {
    * Removes frame listeners to clean up resources.
    */
   aboutToDisappear() {
+    this.imagePinBinder.dispose();
     this.flutterView?.removeFirstFrameListener(this);
     this.flutterView?.removeFirstPreloadFrameListener(this)
+  }
+
+  private onViewIdChanged(): void {
+    this.imagePinBinder.onViewIdChanged(
+      this.viewId, () => this.getUIContext(),
+      (view, area, applied) => this.updateImageModifier(view, area, applied));
+  }
+
+  private updateImageModifier(
+    view: FlutterView | null,
+    area?: (ratio: number) => void,
+    applied?: (ready: boolean) => void,
+  ): void {
+    this.modifier = new StackModifier(this.shouldPauseWhenInvisible, view, area, applied);
   }
 
   /**
@@ -568,32 +603,40 @@ export struct FlutterPage {
   }
 }
 
+// Keep the existing engine pause/resume policy independent of image residency.
 class StackModifier implements AttributeModifier<StackAttribute> {
   private shouldPauseWhenInvisible: boolean;
   private flutterView?: FlutterView | null;
+  private imagePositiveArea?: (ratio: number) => void;
+  private imageObserverApplied?: (registered: boolean) => void;
 
   constructor (
     shouldPauseWhenInvisible: boolean,
-    flutterView?: FlutterView | null
+    flutterView?: FlutterView | null,
+    imagePositiveArea?: (ratio: number) => void,
+    imageObserverApplied?: (registered: boolean) => void
   ) {
     this.shouldPauseWhenInvisible = shouldPauseWhenInvisible;
     this.flutterView = flutterView;
+    this.imagePositiveArea = imagePositiveArea;
+    this.imageObserverApplied = imageObserverApplied;
   }
 
   applyNormalAttribute(instance: StackAttribute): void {
-    if (this.shouldPauseWhenInvisible && deviceInfo.sdkApiVersion >= 20) {
-      instance.onVisibleAreaChange(
-        [0.0],
-        (isExpanding: boolean, currentRatio: number) => {
-          if (isExpanding && currentRatio > 0.0) { 
-            // partially visible
-            this.flutterView?.onVisibleAreaChanged(true);
-          } else if (!isExpanding && currentRatio <= 0.0){ 
-            // completely invisible
-            this.flutterView?.onVisibleAreaChanged(false);
-          }
+    const normalArea = this.shouldPauseWhenInvisible && deviceInfo.sdkApiVersion >= 20;
+    // onVisibleAreaChange through AttributeModifier is supported since API 20.
+    // Older runtimes keep their existing imperative XComponent observer.
+    const imageArea = deviceInfo.sdkApiVersion >= 20 ? this.imagePositiveArea : undefined;
+    if (imageArea || normalArea) {
+      instance.onVisibleAreaChange([0.0], (expanding: boolean, ratio: number): void => {
+        if (ratio > 0) { imageArea?.(ratio); }
+        if (normalArea && expanding && ratio > 0.0) {
+          this.flutterView?.onVisibleAreaChanged(true);
+        } else if (normalArea && !expanding && ratio <= 0.0) {
+          this.flutterView?.onVisibleAreaChanged(false);
         }
-      )
+      });
     }
+    this.imageObserverApplied?.(imageArea !== undefined);
   }
 }

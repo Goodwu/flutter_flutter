@@ -4,6 +4,8 @@
 * found in the LICENSE_KHZG file.
 */
 
+import { ImagePinSurface } from './ImagePinHost';
+import ImagePinViewController from './ImagePinViewController';
 import FlutterEngine, { HostVisibilityProvider } from '../embedding/engine/FlutterEngine';
 import Log from '../util/Log';
 import DfxLog from '../util/DfxLog';
@@ -315,6 +317,16 @@ export class FlutterView implements HostVisibilityProvider {
   private flutterEngine: FlutterEngine | null = null
   private id: string = ""
   private isActive: boolean = true
+  private readonly imagePinController = new ImagePinViewController(
+    (): Context => this.context,
+    (): string => this.id,
+    (): window.Window | null => this.mainWindow,
+  );
+
+  bindImagePinPage(createSurface: () => ImagePinSurface | undefined, uiContext: UIContext): () => void {
+    return this.imagePinController.bindPage(createSurface, uiContext);
+  }
+
   private pageVisible: boolean = false;
   private areaVisible: boolean = true;
   private hostVisible: boolean = false;
@@ -1071,6 +1083,7 @@ export class FlutterView implements HostVisibilityProvider {
    * Cleans up all event listeners and resources.
    */
   onDestroy() {
+    this.imagePinController.destroy();
     this.unRegisterDefaultCallbacks();
     this.unRegisterUiCallbacks();
     this.mainWindow = null;
@@ -1144,6 +1157,7 @@ export class FlutterView implements HostVisibilityProvider {
     Log.i(TAG, "attachToFlutterEngine");
     this.flutterEngine = flutterEngine;
     flutterEngine.attachHost(this);
+    this.imagePinController.bindEngine(this.flutterEngine?.getFlutterNapi()?.getImageResidency?.());
     this.flutterEngine?.getFlutterNapi().xComponentAttachFlutterEngine(this.id)
     this.isXComponentAttachedToEngine = true;
     if (this.refreshDisplayInfo()) {
@@ -1236,6 +1250,7 @@ export class FlutterView implements HostVisibilityProvider {
       return;
     }
     this.unregisterInspectorTreeGetter();
+    this.imagePinController.unbindEngine();
     if (this.isXComponentAttachedToEngine) {
       this.flutterEngine!!.getFlutterNapi().xComponentDetachFlutterEngine(this.id)
       this.isXComponentAttachedToEngine = false;
