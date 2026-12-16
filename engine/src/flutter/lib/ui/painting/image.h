@@ -63,6 +63,18 @@ class CanvasImage final : public RefCountedDartWrappable<CanvasImage> {
 
   int colorSpace();
 
+  // Image residency (OHOS); implemented in image_residency.cc.
+
+  /// Fixes whether residency is managed in this engine session; only the
+  /// first call has an effect. Returns the effective value.
+  static bool configureResidency(bool enabled);
+  /// Adds a lease on this image's backing scoped to `view_id` (-1 when
+  /// unscoped). Returns the lease id (null for an unmanaged image, 0 when
+  /// registration failed).
+  Dart_Handle acquireResidency(bool initial_keep, int64_t view_id);
+  /// Applies one batch of lease changes synchronously.
+  static bool applyResidencyChanges(Dart_Handle leases, Dart_Handle kinds);
+
  private:
   CanvasImage();
 

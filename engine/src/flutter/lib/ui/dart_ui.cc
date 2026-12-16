@@ -85,6 +85,8 @@ typedef CanvasPath Path;
   /* Other */                                                      \
   V(FontCollection::LoadFontFromList)                              \
   V(ImageDescriptor::initEncoded)                                  \
+  V(Image::configureResidency)                                     \
+  V(Image::applyResidencyChanges)                                  \
   V(Image::decodeImageFromPixelsSync)                              \
   V(ImageFilter::equals)                                           \
   V(ImmutableBuffer::init)                                         \
@@ -198,6 +200,7 @@ typedef CanvasPath Path;
   V(Gradient, initRadial)                        \
   V(Gradient, initSweep)                         \
   V(Gradient, initTwoPointConical)               \
+  V(Image, acquireResidency)                     \
   V(Image, dispose)                              \
   V(Image, width)                                \
   V(Image, height)                               \

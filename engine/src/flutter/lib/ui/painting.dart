@@ -2209,6 +2209,120 @@ class Image {
   String toString() => _image.toString();
 }
 
+/// An image's request to keep its native backing pinned (image residency).
+///
+/// This is an internal one-way protocol between the Flutter framework and the
+/// OHOS engine. The framework requests keep or release based on component
+/// visibility; the engine aggregates leases per backing and handles async
+/// Pin/Unpin, onscreen skipping while pinning, and GPU/snapshot read protection.
+@pragma('vm:isolate-unsendable')
+final class ImagePinLease {
+  ImagePinLease._(this._id, this._keep);
+
+  // The change kinds understood by the engine: 0 (keep), 1 (release), 2 (remove).
+  static const int _keepKind = 0;
+  static const int _removeKind = 2;
+
+  static bool? _enabled;
+
+  /// Fixes whether residency is managed in this engine session. Only the
+  /// first call has an effect; returns the effective value.
+  static bool configure(bool enabled) => _enabled ??= _configure(enabled);
+
+  @Native<Bool Function(Bool)>(symbol: 'Image::configureResidency')
+  external static bool _configure(bool enabled);
+
+  /// Creates a lease that starts with [initialKeep], without a temporary keep.
+  /// Pass a non-negative [viewId] to gate the lease by that native view's host
+  /// visibility in the engine, or `-1` when unscoped.
+  static ImagePinLease acquire(Image image, {required bool initialKeep, int viewId = -1}) {
+    if (image.runtimeType != Image) {
+      return ImagePinLease._(null, initialKeep);
+    }
+    if (image._disposed) {
+      throw StateError('Cannot acquire a disposed image.');
+    }
+    // The first lease of the session fixes the startup configuration.
+    configure(const bool.fromEnvironment('flutter.ohos.image_visibility_pin', defaultValue: true));
+    final int? id = image._image._acquireResidency(initialKeep, viewId);
+    return ImagePinLease._(id, initialKeep);
+  }
+
+  // The engine lease id: null for an image that the engine does not manage,
+  // 0 when the registration failed.
+  final int? _id;
+  bool _keep;
+  bool _disposed = false;
+
+  /// Whether the engine manages this image's backing.
+  bool get isManaged => _id != null;
+
+  bool get _hasValidNativeId => (_id ?? 0) > 0;
+
+  /// Ends the lease. Repeated calls have no effect.
+  void dispose() {
+    if (!_disposed) {
+      applyChanges(<ImagePinLease>[this], <int>[_removeKind]);
+    }
+  }
+
+  /// Sends one batch of changes to the engine. Kinds are 0 (keep), 1 (release)
+  /// and 2 (remove, which is final). The engine updates each backing once,
+  /// after all of its counts changed.
+  static bool applyChanges(List<ImagePinLease> leases, List<int> kinds) {
+    if (leases.length != kinds.length ||
+        kinds.any((int kind) => kind < _keepKind || kind > _removeKind)) {
+      throw ArgumentError('Invalid image residency batch.');
+    }
+    final Map<ImagePinLease, int> lastKinds = _lastKindPerLease(leases, kinds);
+    var valid = true;
+    final nativeIds = <int>[];
+    final nativeKinds = <int>[];
+    final pending = <(ImagePinLease, int)>[];
+    lastKinds.forEach((ImagePinLease lease, int kind) {
+      if (lease._disposed) {
+        valid = valid && kind == _removeKind;
+        return;
+      }
+      if (kind != _removeKind && lease._keep == (kind == _keepKind)) {
+        return;
+      }
+      if (lease._hasValidNativeId) {
+        nativeIds.add(lease._id!);
+        nativeKinds.add(kind);
+      } else if (lease.isManaged) {
+        valid = valid && kind == _removeKind;
+      }
+      pending.add((lease, kind));
+    });
+    if (!valid) {
+      return false;
+    }
+    final bool nativeAccepted = nativeIds.isEmpty || _apply(nativeIds, nativeKinds);
+    if (!nativeAccepted) {
+      return false;
+    }
+    for (final (ImagePinLease lease, int kind) in pending) {
+      lease._keep = kind == _keepKind;
+      lease._disposed = kind == _removeKind;
+    }
+    return true;
+  }
+
+  static Map<ImagePinLease, int> _lastKindPerLease(List<ImagePinLease> leases, List<int> kinds) {
+    final lastKinds = <ImagePinLease, int>{};
+    for (var i = 0; i < leases.length; i += 1) {
+      if (lastKinds[leases[i]] != _removeKind) {
+        lastKinds[leases[i]] = kinds[i];
+      }
+    }
+    return lastKinds;
+  }
+
+  @Native<Bool Function(Handle, Handle)>(symbol: 'Image::applyResidencyChanges')
+  external static bool _apply(List<int> leases, List<int> kinds);
+}
+
 @pragma('vm:entry-point')
 base class _Image extends NativeFieldWrapperClass1 {
   // This class is created by the engine, and should not be instantiated
@@ -2259,6 +2373,9 @@ base class _Image extends NativeFieldWrapperClass1 {
   /// (Dart_SetNativeInstanceField).
   @Native<Void Function(Pointer<Void>)>(symbol: 'Image::dispose')
   external void _dispose();
+
+  @Native<Handle Function(Pointer<Void>, Bool, Int64)>(symbol: 'Image::acquireResidency')
+  external int? _acquireResidency(bool initialKeep, int viewId);
 
   final Set<Image> _handles = <Image>{};
 

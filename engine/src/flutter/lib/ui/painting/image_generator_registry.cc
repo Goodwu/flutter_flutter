@@ -113,6 +113,12 @@ ImageGeneratorRegistry::CreateCompatibleGenerator(const sk_sp<SkData>& buffer) {
   return nullptr;
 }
 
+void ImageGeneratorRegistry::InheritFactories(
+    const ImageGeneratorRegistry& parent) {
+  image_generator_factories_ = parent.image_generator_factories_;
+  nonce_ = parent.nonce_;
+}
+
 fml::TaskRunnerAffineWeakPtr<ImageGeneratorRegistry>
 ImageGeneratorRegistry::GetWeakPtr() const {
   return weak_factory_.GetWeakPtr();

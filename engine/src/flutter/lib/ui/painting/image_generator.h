@@ -28,6 +28,8 @@ class Texture;
 namespace flutter {
 
 #if defined(FML_OS_OHOS) && IMPELLER_SUPPORTS_RENDERING
+class ImagePinResource;
+
 /// @brief  OHOS-only optional hook that lets an `ImageGenerator` bypass the
 ///         normal "decompress to CPU memory then upload to GPU" path and
 ///         return a GPU-resident texture wrapping memory that the platform
@@ -35,6 +37,10 @@ namespace flutter {
 class ExternalTextureSource {
  public:
   virtual ~ExternalTextureSource() = default;
+
+  virtual std::shared_ptr<ImagePinResource> GetResidencyResource() const {
+    return nullptr;
+  }
 
   /// @return A texture wrapping the platform handle on success, or `nullptr`
   ///         if import failed and the caller should fall back.

@@ -42,6 +42,9 @@ static napi_value Init(napi_env env, napi_value exports) {
           flutter::PlatformViewOHOSNapi::nativeGetIsSoftwareRenderingEnabled),
       DECLARE_NAPI_FUNCTION("nativeAttach",
                             flutter::PlatformViewOHOSNapi::nativeAttach),
+      DECLARE_NAPI_FUNCTION(
+          "nativeSetImageResidencyHostVisible",
+          flutter::PlatformViewOHOSNapi::nativeSetImageResidencyHostVisible),
       DECLARE_NAPI_FUNCTION("nativeSpawn",
                             flutter::PlatformViewOHOSNapi::nativeSpawn),
       DECLARE_NAPI_FUNCTION("nativeDestroy",

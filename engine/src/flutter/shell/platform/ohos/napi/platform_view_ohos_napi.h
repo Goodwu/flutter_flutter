@@ -202,7 +202,16 @@ class PlatformViewOHOSNapi {
 
   static napi_value nativeSpawnAsync(napi_env env, napi_callback_info info);
   static napi_value nativeDestroyAsync(napi_env env, napi_callback_info info);
+  static napi_value nativeSetImageResidencyHostVisible(napi_env env,
+                                                       napi_callback_info info);
 
+ private:
+  static bool VerifyResidencyOwner(
+      napi_env env,
+      const std::weak_ptr<PlatformViewOHOSNapi>& napi_facade,
+      napi_value candidate);
+
+ public:
   static napi_value nativeSetViewportMetrics(
       napi_env env,
       napi_callback_info info);  // 把物理屏幕参数通知到native
@@ -444,6 +453,7 @@ class PlatformViewOHOSNapi {
 
  private:
   static napi_env env_;
+  const napi_env instance_env_;
   napi_ref ref_napi_obj_ = nullptr;
   static std::vector<std::string> system_languages;
   fml::RefPtr<fml::TaskRunner> platform_task_runner_;

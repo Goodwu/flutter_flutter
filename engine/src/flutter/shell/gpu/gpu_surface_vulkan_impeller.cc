@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "flow/surface_frame.h"
+#include "flutter/fml/build_config.h"
+#include "flutter/fml/closure.h"
 #include "flutter/fml/make_copyable.h"
 #include "fml/trace_event.h"
 #include "impeller/core/formats.h"
@@ -16,6 +18,9 @@
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/surface_vk.h"
+#if defined(FML_OS_OHOS)
+#include "impeller/renderer/image_residency_render_scope.h"
+#endif
 #include "impeller/renderer/render_target.h"
 #include "impeller/renderer/surface.h"
 #include "impeller/typographer/backends/skia/typographer_context_skia.h"
@@ -87,6 +92,10 @@ bool GPUSurfaceVulkanImpeller::IsValid() {
 // |Surface|
 std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
     const DlISize& size) {
+#if defined(FML_OS_OHOS)
+  fml::ScopedCleanupClosure record_acquire_failure(
+      [] { impeller::ScopedImageResidencyRecovery::RecordSubmit(false); });
+#endif
   if (!IsValid()) {
     FML_LOG(ERROR) << "Vulkan surface was invalid.";
     return nullptr;
@@ -124,12 +133,18 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
          cull_rect, ohos_delegate = ohos_delegate_](
             SurfaceFrame& surface_frame, DlCanvas* canvas) mutable -> bool {
       if (!aiks_context) {
+#if defined(FML_OS_OHOS)
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+#endif
         return false;
       }
 
       auto display_list = surface_frame.BuildDisplayList();
       if (!display_list) {
         FML_LOG(ERROR) << "Could not build display list for surface frame.";
+#if defined(FML_OS_OHOS)
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+#endif
         return false;
       }
 
@@ -147,7 +162,7 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
           if (entry.first != image_key) {
             // Accumulate damage for other framebuffers
             if (surface_frame.submit_info().frame_damage) {
-                entry.second =
+              entry.second =
                   entry.second.Union(*surface_frame.submit_info().frame_damage);
             }
           }
@@ -180,13 +195,19 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         context_vk.SetRenderArea(std::nullopt);
       }
 
-      return impeller::RenderToTarget(
+      const bool encoded = impeller::RenderToTarget(
           aiks_context->GetContentContext(),                                //
           render_target,                                                    //
           display_list,                                                     //
           cull_rect,                                                        //
           /*reset_host_buffer=*/surface_frame.submit_info().frame_boundary  //
       );
+#if defined(FML_OS_OHOS)
+      if (!encoded) {
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+      }
+#endif
+      return encoded;
     };
 
     SurfaceFrame::FramebufferInfo framebuffer_info;
@@ -205,12 +226,19 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
       framebuffer_info.vertical_clip_alignment = kVerticalClipAlignment;
 #endif
     }
+#if defined(FML_OS_OHOS)
+    record_acquire_failure.Release();
+#endif
     return std::make_unique<SurfaceFrame>(
         nullptr,           // surface
         framebuffer_info,  // framebuffer info
         encode_callback,   // encode callback
         fml::MakeCopyable([surface = std::move(surface)](const SurfaceFrame&) {
-          return surface->Present();
+          const bool presented = surface->Present();
+#if defined(FML_OS_OHOS)
+          impeller::ScopedImageResidencyRecovery::RecordSubmit(presented);
+#endif
+          return presented;
         }),       // submit callback
         size,     // frame size
         nullptr,  // context result
@@ -287,21 +315,34 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
                                                     cull_rect  //
     ](SurfaceFrame& surface_frame, DlCanvas* canvas) mutable -> bool {
       if (!aiks_context) {
+#if defined(FML_OS_OHOS)
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+#endif
         return false;
       }
 
       auto display_list = surface_frame.BuildDisplayList();
       if (!display_list) {
         FML_LOG(ERROR) << "Could not build display list for surface frame.";
+#if defined(FML_OS_OHOS)
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+#endif
         return false;
       }
 
-      return impeller::RenderToTarget(aiks_context->GetContentContext(),  //
-                                      render_target,                      //
-                                      display_list,                       //
-                                      cull_rect,                          //
-                                      /*reset_host_buffer=*/true          //
-      );
+      const bool encoded =
+          impeller::RenderToTarget(aiks_context->GetContentContext(),  //
+                                   render_target,                      //
+                                   display_list,                       //
+                                   cull_rect,                          //
+                                   /*reset_host_buffer=*/true          //
+          );
+#if defined(FML_OS_OHOS)
+      if (!encoded) {
+        impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
+      }
+#endif
+      return encoded;
     };
 
     SurfaceFrame::SubmitCallback submit_callback =
@@ -309,7 +350,7 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
          impeller_context = impeller_context_,
          wrapped_onscreen](const SurfaceFrame&) -> bool {
       TRACE_EVENT0("flutter", "GPUSurfaceVulkan::PresentImage");
-
+      bool presented = false;
       {
         const auto& context = impeller::ContextVK::Cast(*impeller_context);
 
@@ -320,6 +361,7 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
 
         auto vk_final_cmd_buffer =
             impeller::CommandBufferVK::Cast(*cmd_buffer).GetCommandBuffer();
+        bool transitioned = false;
         {
           impeller::BarrierVK barrier;
           barrier.new_layout =
@@ -333,21 +375,26 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
           barrier.dst_stage =
               impeller::vk::PipelineStageFlagBits::eBottomOfPipe;
 
-          if (!wrapped_onscreen->SetLayout(barrier).ok()) {
-            return false;
-          }
+          transitioned = wrapped_onscreen->SetLayout(barrier).ok();
         }
-        if (!context.GetCommandQueue()->Submit({cmd_buffer}).ok()) {
-          return false;
+        if (transitioned &&
+            context.GetCommandQueue()->Submit({cmd_buffer}).ok()) {
+          presented =
+              delegate->PresentImage(reinterpret_cast<VkImage>(image.image),
+                                     static_cast<VkFormat>(image.format));
         }
       }
-
-      return delegate->PresentImage(reinterpret_cast<VkImage>(image.image),
-                                    static_cast<VkFormat>(image.format));
+#if defined(FML_OS_OHOS)
+      impeller::ScopedImageResidencyRecovery::RecordSubmit(presented);
+#endif
+      return presented;
     };
 
     SurfaceFrame::FramebufferInfo framebuffer_info{.supports_readback = true};
 
+#if defined(FML_OS_OHOS)
+    record_acquire_failure.Release();
+#endif
     return std::make_unique<SurfaceFrame>(nullptr,           // surface
                                           framebuffer_info,  // framebuffer info
                                           encode_callback,   // encode callback

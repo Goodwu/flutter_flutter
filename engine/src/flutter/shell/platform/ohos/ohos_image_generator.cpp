@@ -25,6 +25,7 @@
 #include <multimedia/image_framework/image_pixel_map_napi.h>
 #include "flutter/fml/platform/ohos/dynamic_library_loader.h"
 #include "flutter/lib/ui/painting/ohos_color_space.h"
+#include "flutter/lib/ui/ui_dart_state.h"
 #include "fml/logging.h"
 #include "fml/trace_event.h"
 #include "include/core/SkAlphaType.h"
@@ -35,10 +36,12 @@
 #if IMPELLER_SUPPORTS_RENDERING
 #include "flutter/impeller/renderer/backend/vulkan/capabilities_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/context_vk.h"
+#include "flutter/impeller/renderer/backend/vulkan/ohos/image_read_barrier_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/ohos/ohb_texture_source_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/surface_context_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/texture_vk.h"
 #include "flutter/impeller/renderer/context.h"
+#include "flutter/impeller/renderer/image_residency_render_scope.h"
 #endif  // IMPELLER_SUPPORTS_RENDERING
 
 std::atomic<size_t> flutter::OHOSImageGenerator::total_cached_bytes_{0};
@@ -331,6 +334,10 @@ class OhosExternalTextureSourceImpl final : public ExternalTextureSource {
       std::shared_ptr<OHOSImageGenerator::PixelMapOHOS> pixelmap)
       : pixelmap_(std::move(pixelmap)) {}
 
+  std::shared_ptr<ImagePinResource> GetResidencyResource() const override {
+    return pixelmap_->residency_resource_;
+  }
+
   std::shared_ptr<impeller::Texture> CreateImpellerTexture(
       const std::shared_ptr<impeller::Context>& context) override {
     TRACE_EVENT0("flutter", "OhosExternalTextureSource::CreateImpellerTexture");
@@ -346,6 +353,46 @@ class OhosExternalTextureSourceImpl final : public ExternalTextureSource {
     auto texture_source = CreateTextureSource(context_vk, holder);
     if (!texture_source) {
       return nullptr;
+    }
+    if (auto resource = pixelmap_->residency_resource_) {
+      auto read_barrier = std::make_shared<impeller::ImageReadBarrierVK>(
+          context_vk, texture_source, resource.get());
+      texture_source->SetAcquireReadCallback(
+          [resource, read_barrier]() -> std::shared_ptr<void> {
+            auto read = resource->AcquireRead();
+            if (!read) {
+              return nullptr;
+            }
+            if (!read_barrier->Prepare(read)) {
+              FML_LOG(ERROR)
+                  << "OHOS image residency: resource=" << resource.get()
+                  << " op=read_prepare reason=sample_layout"
+                  << " result=failed";
+              return nullptr;
+            }
+            return read;
+          });
+      texture_source->SetTryAcquireReadCallback(
+          [resource, read_barrier,
+           prepare_failed_logged = std::make_shared<std::atomic<bool>>(false)](
+              const std::function<void(std::function<bool()>)>& redraw,
+              bool allow_recovery,
+              uintptr_t target_id) -> std::shared_ptr<void> {
+            auto read = resource->TryAcquireReadIfResident(
+                redraw, allow_recovery, target_id);
+            if (read && !read_barrier->Prepare(read)) {
+              if (!prepare_failed_logged->exchange(true,
+                                                   std::memory_order_relaxed)) {
+                FML_LOG(ERROR)
+                    << "OHOS image residency: resource=" << resource.get()
+                    << " op=try_read_prepare reason=sample_layout"
+                    << " result=failed";
+              }
+              impeller::ScopedImageResidencyRender::MarkFailed();
+              return nullptr;
+            }
+            return read;
+          });
     }
     auto texture = std::shared_ptr<impeller::Texture>(
         new impeller::TextureVK(context_vk, std::move(texture_source)),
@@ -415,8 +462,9 @@ class OhosExternalTextureSourceImpl final : public ExternalTextureSource {
       const std::shared_ptr<DmaTextureContext>& holder) const {
     const auto textureColorSpace =
         OhosColorSpaceToTextureColorSpace(pixelmap_->color_space_);
+    const bool require_readback = pixelmap_->residency_resource_ != nullptr;
     auto texture_source = std::make_shared<impeller::OHBTextureSourceVK>(
-        context_vk, holder->window_buffer, textureColorSpace);
+        context_vk, holder->window_buffer, textureColorSpace, require_readback);
     if (!texture_source->IsValid()) {
       FML_LOG(INFO)
           << "OHOS DMA: OHBTextureSourceVK rejected the native buffer ("
@@ -557,12 +605,15 @@ static void ResolveEncodedOrigin(char* data,
   }
 }
 
-OHOSImageGenerator::OHOSImageGenerator(OH_ImageSourceNative* image_source,
-                                       const sk_sp<SkData>& data,
-                                       bool unsupportedDmaEncodedData,
-                                       int playCount)
+OHOSImageGenerator::OHOSImageGenerator(
+    OH_ImageSourceNative* image_source,
+    const sk_sp<SkData>& data,
+    bool unsupportedDmaEncodedData,
+    int playCount,
+    std::shared_ptr<ImagePinPolicy> pin_policy)
     : image_source_(image_source),
       data_(data),
+      pin_policy_(std::move(pin_policy)),
       play_count_(playCount),
       unsupported_dma_encoded_data_(unsupportedDmaEncodedData) {
   OH_ImageSource_Info* info = nullptr;
@@ -904,10 +955,14 @@ std::shared_ptr<ImageGenerator> OHOSImageGenerator::MakeFromData(
   // copy path releases it.
   const int playCount = ParseEncodedPlayCount(data);
 
+  auto pin_policy =
+      Dart_CurrentIsolate() != nullptr && UIDartState::Current() != nullptr
+          ? UIDartState::Current()->GetImagePinPolicy()
+          : nullptr;
   // Preventing data from being released by the system
   std::shared_ptr<OHOSImageGenerator> generator(new OHOSImageGenerator(
       image_source, isHeldSkData ? data : sk_sp<SkData>(),
-      unsupportedDmaEncodedData, playCount));
+      unsupportedDmaEncodedData, playCount, std::move(pin_policy)));
 
   if (generator->IsValidImageData()) {
     return generator;
@@ -928,6 +983,11 @@ OHOSImageGenerator::CreatePixelMap(int width,
     return nullptr;
   }
 
+  const bool policy_allows_residency =
+      pin_policy_ && pin_policy_->MayCreateResource();
+  const bool requested_purgeable =
+      preferDma && policy_allows_residency &&
+      OHOSPixelMapPinWrapper::RequestPurgeable(opts.get());
   OH_PixelmapNative* pixelmap = nullptr;
   IMAGE_ALLOCATOR_TYPE actualAllocator = IMAGE_ALLOCATOR_TYPE_AUTO;
   Image_ErrorCode errCode = IMAGE_BAD_PARAMETER;
@@ -952,7 +1012,8 @@ OHOSImageGenerator::CreatePixelMap(int width,
     }
     return nullptr;
   }
-  return AdoptPixelMap(pixelmap, actualAllocator, frame_index, preferDma);
+  return AdoptPixelMap(pixelmap, actualAllocator, frame_index, preferDma,
+                       requested_purgeable);
 }
 
 bool OHOSImageGenerator::CreateDmaPixelMap(
@@ -983,7 +1044,8 @@ std::shared_ptr<OHOSImageGenerator::PixelMapOHOS>
 OHOSImageGenerator::AdoptPixelMap(OH_PixelmapNative* pixelmap,
                                   IMAGE_ALLOCATOR_TYPE actualAllocator,
                                   int frameIndex,
-                                  bool preferDma) {
+                                  bool preferDma,
+                                  bool requested_purgeable) {
   OH_NativeColorSpaceManager* mgr = nullptr;
   auto colorSpaceRes = OH_PixelmapNative_GetColorSpaceNative(pixelmap, &mgr);
   uint32_t colorSpaceName = 0;
@@ -1000,8 +1062,12 @@ OHOSImageGenerator::AdoptPixelMap(OH_PixelmapNative* pixelmap,
   if (need_flip_) {
     OH_PixelmapNative_Flip(pixelmap, need_flip_, false);
   }
+  // Query after decode-time transforms so admission reflects the final backing.
+  const bool managed = requested_purgeable &&
+                       actualAllocator == IMAGE_ALLOCATOR_TYPE_DMA &&
+                       OHOSPixelMapPinWrapper::IsPurgeable(pixelmap);
   auto imagePixelmap =
-      std::make_shared<PixelMapOHOS>(pixelmap, actualAllocator);
+      std::make_shared<PixelMapOHOS>(pixelmap, actualAllocator, managed);
   imagePixelmap->setColorSpace(colorSpaceName);
   return imagePixelmap;
 }
@@ -1012,8 +1078,20 @@ bool OHOSImageGenerator::IsValidImageData() {
 
 OHOSImageGenerator::PixelMapOHOS::PixelMapOHOS(
     OH_PixelmapNative* pixelmap,
-    IMAGE_ALLOCATOR_TYPE allocator_type)
-    : allocator_type_(allocator_type) {
+    IMAGE_ALLOCATOR_TYPE allocator_type,
+    bool managed)
+    : allocator_type_(allocator_type),
+      native_backing_(pixelmap,
+                      [](OH_PixelmapNative* value) {
+                        if (value != nullptr) {
+                          OH_PixelmapNative_Release(value);
+                        }
+                      }),
+      residency_resource_(
+          managed
+              ? ImagePinResource::Make(
+                    std::make_shared<OHOSPixelMapPinWrapper>(native_backing_))
+              : nullptr) {
   if (pixelmap == nullptr) {
     return;
   }
@@ -1038,6 +1116,8 @@ Image_ErrorCode OHOSImageGenerator::PixelMapOHOS::ReadPixels(
   if (pixelmap_ == nullptr || row_stride < width_ * RBGA8888_BYTES) {
     return IMAGE_BAD_PARAMETER;
   }
+  // Managed DMA backings are used by the external-texture path, not CPU copies.
+  FML_DCHECK(!residency_resource_);
   Image_ErrorCode ret_code = IMAGE_SUCCESS;
   uint8_t* temp_dst_buffer = dst_buffer;
 

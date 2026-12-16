@@ -85,6 +85,7 @@ source_set("flutter_ohos_sources") {
              "ohos_external_texture_vulkan.h",
              "ohos_logger.h",
              "ohos_logging.h",
+             "ohos_pixelmap_pin_wrapper.h",
            ]
 
   #configs += [ "//flutter/shell/platform/ohos/config:gtk" ]
@@ -94,6 +95,8 @@ source_set("flutter_ohos_sources") {
   sources = [
     "./context/ohos_context.cpp",
     "./external_view_embedder/external_view_embedder.cc",
+    "./napi/ohos_image_residency_napi.cpp",
+    "./napi/ohos_image_residency_napi.h",
     "./napi/platform_view_ohos_napi.cpp",
     "./surface/ohos_native_window.cpp",
     "./surface/ohos_snapshot_surface_producer.cpp",
@@ -123,6 +126,7 @@ source_set("flutter_ohos_sources") {
     "ohos_image_generator.cpp",
     "ohos_logger.c",
     "ohos_main.cpp",
+    "ohos_pixelmap_pin_wrapper.cpp",
     "ohos_shell_holder.cpp",
     "ohos_surface_gl_impeller.cpp",
     "ohos_surface_gl_skia.cpp",

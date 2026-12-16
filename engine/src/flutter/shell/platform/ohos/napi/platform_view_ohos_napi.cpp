@@ -33,6 +33,7 @@
 #include "flutter/lib/ui/window/pointer_data_packet.h"
 #include "flutter/shell/platform/ohos/accessibility/ohos_semantics_inspector.h"
 #include "flutter/shell/platform/ohos/context/ohos_context.h"
+#include "flutter/shell/platform/ohos/napi/ohos_image_residency_napi.h"
 #include "flutter/shell/platform/ohos/ohos_logging.h"
 #include "flutter/shell/platform/ohos/ohos_main.h"
 #include "flutter/shell/platform/ohos/ohos_shell_holder.h"
@@ -405,7 +406,7 @@ napi_value PlatformViewOHOSNapi::nativeInvokePlatformMessageResponseCallback(
   return nullptr;
 }
 
-PlatformViewOHOSNapi::PlatformViewOHOSNapi(napi_env env) {}
+PlatformViewOHOSNapi::PlatformViewOHOSNapi(napi_env env) : instance_env_(env) {}
 PlatformViewOHOSNapi::~PlatformViewOHOSNapi() {
   FML_LOG(INFO) << "PlatformViewOHOSNapi Deconstruction";
   uint32_t result = 0;
@@ -413,7 +414,7 @@ PlatformViewOHOSNapi::~PlatformViewOHOSNapi() {
     FML_LOG(ERROR) << "PlatformViewOHOSNapi ref_napi_obj_ is null !!!";
     return;
   }
-  result = napi_delete_reference(env_, ref_napi_obj_);
+  result = napi_delete_reference(instance_env_, ref_napi_obj_);
   ref_napi_obj_ = nullptr;
   FML_LOG(INFO) << "PlatformViewOHOSNapi napi_delete_reference, result is "
                 << result;
@@ -1634,6 +1635,7 @@ napi_value PlatformViewOHOSNapi::nativeAttach(napi_env env,
       OhosMain::Get().GetSettings(), napi_facade, platform_loop);
   if (shell_holder->IsValid()) {
     int64_t shell_holder_value = reinterpret_cast<int64_t>(shell_holder.get());
+    RegisterLiveResidencyHolder(env, shell_holder_value, shell_holder.get());
     FML_DLOG(INFO) << "PlatformViewOHOSNapi shell_holder:"
                    << shell_holder_value;
     napi_value id;
@@ -1809,10 +1811,12 @@ napi_value PlatformViewOHOSNapi::nativeSpawn(napi_env env,
     return nullptr;
   }
 
+  int64_t spawned_id =
+      reinterpret_cast<int64_t>(spawned_shell_holder.release());
+  auto* spawned_holder = reinterpret_cast<OHOSShellHolder*>(spawned_id);
+  RegisterLiveResidencyHolder(env, spawned_id, spawned_holder);
   napi_value shell_holder_id;
-  napi_create_int64(env,
-                    reinterpret_cast<int64_t>(spawned_shell_holder.release()),
-                    &shell_holder_id);
+  napi_create_int64(env, spawned_id, &shell_holder_id);
   napi_close_handle_scope(env, scope);
   return shell_holder_id;
 }
@@ -2438,6 +2442,7 @@ napi_value PlatformViewOHOSNapi::nativeDestroy(napi_env env,
    * There may be concurrency issues if another RasterTask is running,
    * so need to wait for all RasterTasks being finished before delete Shell.
    */
+  UnregisterLiveResidencyHolder(shell_holder);
   OHOS_SHELL_HOLDER->WaitRasterTasksFinished();
   delete OHOS_SHELL_HOLDER;
   return nullptr;
@@ -4865,6 +4870,10 @@ static void SpawnAsyncCompleteWork(napi_env env,
   SpawnAsyncData* async_data = static_cast<SpawnAsyncData*>(data);
 
   if (async_data->success) {
+    auto* spawned_holder =
+        reinterpret_cast<OHOSShellHolder*>(async_data->result_shell_holder_id);
+    RegisterLiveResidencyHolder(env, async_data->result_shell_holder_id,
+                                spawned_holder);
     napi_value result;
     napi_create_int64(env, async_data->result_shell_holder_id, &result);
     napi_resolve_deferred(env, async_data->deferred, result);
@@ -5028,7 +5037,9 @@ napi_value PlatformViewOHOSNapi::nativeDestroyAsync(napi_env env,
   // ~PlatformViewOHOSNapi to DestroyAsyncCompleteWork (also on JS thread),
   // avoiding napi_delete_reference being called from the NAPI worker thread
   // (which would trigger "ecma vm cannot run in multi-thread!").
+  std::optional<LiveResidencyEntry> removed_entry;
   if (shell_holder != 0) {
+    removed_entry = UnregisterLiveResidencyHolder(shell_holder);
     async_data->napi_facade = OHOS_SHELL_HOLDER->GetNapiFacade();
   }
 
@@ -5036,12 +5047,20 @@ napi_value PlatformViewOHOSNapi::nativeDestroyAsync(napi_env env,
   napi_create_string_utf8(env, "nativeDestroyAsync", NAPI_AUTO_LENGTH,
                           &resource_name);
 
-  napi_create_async_work(env, nullptr, resource_name, DestroyAsyncExecuteWork,
-                         DestroyAsyncCompleteWork, async_data,
-                         &async_data->work);
-
-  napi_queue_async_work_with_qos(env, async_data->work,
-                                 napi_qos_user_initiated);
+  if (napi_create_async_work(env, nullptr, resource_name,
+                             DestroyAsyncExecuteWork, DestroyAsyncCompleteWork,
+                             async_data, &async_data->work) != napi_ok ||
+      napi_queue_async_work_with_qos(env, async_data->work,
+                                     napi_qos_user_initiated) != napi_ok) {
+    if (async_data->work != nullptr) {
+      napi_delete_async_work(env, async_data->work);
+    }
+    if (shell_holder != 0) {
+      RestoreLiveResidencyHolder(shell_holder, std::move(removed_entry));
+    }
+    delete async_data;
+    return RejectDeferredWithUndefined(env, deferred, promise);
+  }
   return promise;
 }
 

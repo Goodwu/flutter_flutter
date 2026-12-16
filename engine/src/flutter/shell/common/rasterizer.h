@@ -5,8 +5,10 @@
 #ifndef FLUTTER_SHELL_COMMON_RASTERIZER_H_
 #define FLUTTER_SHELL_COMMON_RASTERIZER_H_
 
+#include <atomic>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -146,6 +148,16 @@ class Rasterizer final : public SnapshotDelegate,
     ///
     virtual void OnFrameRasterized(const FrameTiming& frame_timing) = 0;
 
+#if defined(FML_OS_OHOS)
+    /// Schedules a VSync redraw of the last LayerTree when an async Pin
+    /// completes for an image that was skipped during an onscreen frame.
+    virtual void OnRasterizerImageResidencyReady() {}
+    virtual bool IsImageResidencyEnabled() const { return false; }
+    virtual bool IsImageResidencyViewHostVisible(int64_t view_id) const {
+      return true;
+    }
+#endif
+
     /// Time limit for a smooth frame.
     ///
     /// See: `DisplayManager::GetMainDisplayRefreshRate`.
@@ -243,6 +255,16 @@ class Rasterizer final : public SnapshotDelegate,
   ///             On Android, this method post a task to the platform thread,
   ///             and waits until it completes.
   void TeardownExternalViewEmbedder();
+
+#if defined(FML_OS_OHOS)
+  /// Triggers a Full Damage redraw when a previously hidden host view becomes
+  /// visible again after rendering a transparent placeholder with recovery off.
+  void OnImageResidencyHostVisible(int64_t view_id);
+
+  /// Drops zero-Keep onscreen recovery checks owned by a host view that became
+  /// hidden without producing another Flutter frame.
+  void OnImageResidencyHostHidden(int64_t view_id);
+#endif
 
   //----------------------------------------------------------------------------
   /// @brief      Notifies the rasterizer that there is a low memory situation
@@ -639,6 +661,11 @@ class Rasterizer final : public SnapshotDelegate,
   struct ViewRecord {
     std::unique_ptr<LayerTreeTask> last_successful_task;
     std::optional<DrawSurfaceStatus> last_draw_status;
+#if defined(FML_OS_OHOS)
+    uint64_t last_residency_redraw_generation = 0;
+    uint32_t consecutive_residency_retries = 0;
+    bool had_hidden_placeholder = false;
+#endif
   };
 
   // |SnapshotDelegate|
@@ -794,6 +821,38 @@ class Rasterizer final : public SnapshotDelegate,
   fml::RefPtr<fml::RasterThreadMerger> raster_thread_merger_;
   std::shared_ptr<ExternalViewEmbedder> external_view_embedder_;
   std::unique_ptr<SnapshotController> snapshot_controller_;
+#if defined(FML_OS_OHOS)
+  struct ImageResidencyRecoveryCheck {
+    int64_t view_id = 0;
+    std::function<bool()> check;
+  };
+  struct ViewResidencyState {
+    uint64_t generation = 0;
+    bool hidden = false;
+    bool had_rejected_callback = false;
+  };
+  struct ImageResidencySurfaceState {
+    std::atomic<bool> alive{true};
+    std::atomic<bool> residency_vsync_scheduled{false};
+    std::atomic<uint64_t> generation{0};
+    std::mutex recovery_mutex;
+    uint64_t next_view_generation = 0;
+    std::unordered_map<int64_t, ViewResidencyState> view_states;
+    std::vector<ImageResidencyRecoveryCheck> worker_recovery_checks;
+  };
+  static bool AcceptImageResidencyRecoveryCallback(
+      ImageResidencySurfaceState& state,
+      int64_t view_id,
+      uint64_t view_generation,
+      std::function<bool()>& on_frame_done);
+  std::function<void(std::function<bool()>)> MakeImageResidencyRedrawCallback(
+      int64_t view_id);
+  void InvalidateViewImageResidencyChecks(int64_t view_id, bool is_hidden);
+  void ResetImageResidencyRedrawCallback();
+  std::shared_ptr<ImageResidencySurfaceState> residency_surface_state_;
+  std::vector<ImageResidencyRecoveryCheck> active_residency_recovery_checks_;
+  std::vector<int64_t>* current_frame_rendered_residency_views_ = nullptr;
+#endif
 
   // WeakPtrFactory must be the last member.
   fml::TaskRunnerAffineWeakPtrFactory<Rasterizer> weak_factory_;

@@ -131,6 +131,12 @@ std::unique_ptr<Engine> Engine::Spawn(
       /*font_collection=*/font_collection_,
       /*runtime_controller=*/nullptr,
       /*gpu_disabled_switch=*/gpu_disabled_switch);
+#if defined(FML_OS_OHOS)
+  // Shell::Spawn runs the new Engine immediately. Inherit the parent's
+  // registered decoders (including the OHOS decoder with its immutable
+  // startup option, whether enabled or disabled) before Dart begins decoding.
+  result->image_generator_registry_.InheritFactories(image_generator_registry_);
+#endif  // FML_OS_OHOS
   result->runtime_controller_ = runtime_controller_->Spawn(
       /*p_client=*/*result,
       /*advisory_script_uri=*/settings.advisory_script_uri,

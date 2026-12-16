@@ -16,7 +16,9 @@
 #include <memory>
 #include <sstream>
 #include <vector>
+#include "flutter/display_list/image/image_pin_policy.h"
 #include "flutter/lib/ui/painting/image_generator.h"
+#include "flutter/shell/platform/ohos/ohos_pixelmap_pin_wrapper.h"
 #include "include/core/SkRefCnt.h"
 
 #define RBGA8888_BYTES 4
@@ -40,15 +42,16 @@ class OHOSImageGenerator : public ImageGenerator {
     int32_t pixel_format_ = 0;
     uint32_t color_space_ = 0;
     IMAGE_ALLOCATOR_TYPE allocator_type_ = IMAGE_ALLOCATOR_TYPE_AUTO;
+    std::shared_ptr<OH_PixelmapNative> native_backing_;
+    std::shared_ptr<ImagePinResource> residency_resource_;
 
     PixelMapOHOS(OH_PixelmapNative* pixelmap,
-                 IMAGE_ALLOCATOR_TYPE allocator_type);
+                 IMAGE_ALLOCATOR_TYPE allocator_type,
+                 bool managed = false);
 
-    ~PixelMapOHOS() {
-      if (pixelmap_) {
-        OH_PixelmapNative_Release(pixelmap_);
-      }
-    };
+    // The resource/backend also retain native_backing_ through in-flight
+    // platform operations after this holder is gone.
+    ~PixelMapOHOS() = default;
 
     void setColorSpace(uint32_t colorSpace) { color_space_ = colorSpace; }
 
@@ -65,10 +68,12 @@ class OHOSImageGenerator : public ImageGenerator {
   };
 
  private:
-  explicit OHOSImageGenerator(OH_ImageSourceNative* image_source,
-                              const sk_sp<SkData>& data,
-                              bool unsupportedDmaEncodedData,
-                              int playCount);
+  explicit OHOSImageGenerator(
+      OH_ImageSourceNative* image_source,
+      const sk_sp<SkData>& data,
+      bool unsupportedDmaEncodedData,
+      int playCount,
+      std::shared_ptr<ImagePinPolicy> pin_policy = nullptr);
 
  public:
   ~OHOSImageGenerator();
@@ -114,6 +119,9 @@ class OHOSImageGenerator : public ImageGenerator {
  private:
   OH_ImageSourceNative* image_source_;
   const sk_sp<SkData> data_;
+  // Live engine policy checked at decode time so a Dart opt-out or unsupported
+  // device prevents new purgeable DMA allocations.
+  const std::shared_ptr<ImagePinPolicy> pin_policy_;
 
   SkImageInfo origin_image_info_;
   float rotate_degree_ = 0.f;
@@ -159,7 +167,8 @@ class OHOSImageGenerator : public ImageGenerator {
       OH_PixelmapNative* pixelmap,
       IMAGE_ALLOCATOR_TYPE actualAllocator,
       int frameIndex,
-      bool preferDma);
+      bool preferDma,
+      bool requested_purgeable);
 
   // Parses the total play count of an animated image from its encoded bytes:
   // 0 = infinite, >0 = total play count, -1 = not a supported animation or

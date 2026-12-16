@@ -882,6 +882,9 @@ bool Shell::Setup(std::unique_ptr<PlatformView> platform_view,
         }
       });
   engine_ = std::move(engine);
+#if defined(FML_OS_OHOS)
+  image_pin_policy_ = engine_->GetImagePinPolicy();
+#endif
   rasterizer_ = std::move(rasterizer);
   io_manager_ = io_manager;
 
@@ -1751,6 +1754,31 @@ size_t Shell::UnreportedFramesCount() const {
   return unreported_timings_.size() / (FrameTiming::kStatisticsCount);
 }
 
+#if defined(FML_OS_OHOS)
+void Shell::OnRasterizerImageResidencyReady() {
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetRasterTaskRunner()->RunsTasksOnCurrentThread());
+  // Coalesced VSync redraw of the existing LayerTree without calling Dart.
+  // Capture weak_engine_ (shared across threads) instead of dereferencing
+  // engine_, which Shell::~Shell() resets on UI before tearing down
+  // rasterizer_.
+  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetUITaskRunner(),
+                                    [engine = weak_engine_]() {
+                                      if (engine) {
+                                        engine->ScheduleFrame(false);
+                                      }
+                                    });
+}
+
+bool Shell::IsImageResidencyEnabled() const {
+  return image_pin_policy_ && image_pin_policy_->IsEnabled();
+}
+
+bool Shell::IsImageResidencyViewHostVisible(int64_t view_id) const {
+  return !image_pin_policy_ || image_pin_policy_->IsViewHostVisible(view_id);
+}
+#endif
+
 void Shell::OnFrameRasterized(const FrameTiming& timing) {
   FML_DCHECK(is_set_up_);
   FML_DCHECK(task_runners_.GetRasterTaskRunner()->RunsTasksOnCurrentThread());
@@ -2059,6 +2087,14 @@ double Shell::GetMainDisplayRefreshRate() {
   return display_manager_->GetMainDisplayRefreshRate();
 }
 
+#if defined(FML_OS_OHOS)
+const std::shared_ptr<ImagePinPolicy>& Shell::GetImagePinPolicyForPlatform()
+    const {
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  return image_pin_policy_;
+}
+#endif
+
 void Shell::RegisterImageDecoder(ImageGeneratorFactory factory,
                                  int32_t priority) {
   FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
@@ -2302,6 +2338,11 @@ void Shell::OnPlatformViewRemoveView(int64_t view_id,
         bool removed = false;
         if (engine) {
           removed = engine->RemoveView(view_id);
+#if defined(FML_OS_OHOS)
+          if (removed) {
+            engine->GetImagePinPolicy()->ForgetView(view_id);
+          }
+#endif
         }
         task_runners.GetRasterTaskRunner()->PostTask(
             [rasterizer, view_id, callback = std::move(callback), removed]() {
