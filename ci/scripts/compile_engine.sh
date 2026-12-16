@@ -15,8 +15,6 @@ compile_engine() {
 
     if [[ -z "${PR_URL:-}" ]]; then
         log_info "Daily build detected - performing full compilation"
-        # Delete all .har packages before full compilation
-        run_cmd "find ./src/out -name '*.har' -delete"
         # Full compilation, split into three parallel ./ohos routes (arm64,
         # x64, host) instead of the serial pair "./ohos && ./ohos
         # --ohos-cpu x64": same product set, minus the redundant host
@@ -70,10 +68,6 @@ compile_engine() {
         log_error "Failed to cd to src directory"
         exit 1
     }
-
-    if [[ -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
-        run_cmd "save_mtime out $ARCHIVE_DIR/restore_mtimes.sh"
-    fi
 
     if [[ -d "out" && -z "${PR_URL:-}" && "${version_type:-}" == "Master_Version" ]]; then
         (cp -a out/. "$ARCHIVE_DIR/out" &)

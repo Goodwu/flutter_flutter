@@ -2799,7 +2799,6 @@ const Set<String> kExecutableAllowlist = <String>{
   'ci/scripts/publish.sh',
   'ci/scripts/record_flutter_commit_id.sh',
   'ci/scripts/replace_in_file.sh',
-  'ci/scripts/restore_engine_mtimes.sh',
   'ci/scripts/run_hooks.sh',
   'ci/scripts/run_customer_testing.sh',
   'ci/scripts/run_parallel_shards.sh',
