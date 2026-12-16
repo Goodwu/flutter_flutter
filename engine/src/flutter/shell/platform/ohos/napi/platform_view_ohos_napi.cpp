@@ -17,6 +17,8 @@
 #include <limits>
 #include <string>
 
+#include <arkui/native_interface.h>
+#include <arkui/native_node.h>
 #include <arkui/native_node_napi.h>
 
 #include "AbilityKit/ability_runtime/application_context.h"
@@ -125,6 +127,21 @@ bool SameInspectorFrameNode(napi_env env, napi_ref ref, napi_value value) {
          napi_strict_equals(env, stored, value, &equal) == napi_ok && equal;
 }
 
+// OH_ArkUI_GetNodeHandleFromNapiValue takes a reference on the host node that
+// is only released by disposing the handle. Without this the XComponent node
+// outlives its page: DetachFromFrameNode / OnSurfaceDestroyed never run after
+// the pop.
+void DisposeInspectorNodeHandle(ArkUI_NodeHandle handle) {
+  ArkUI_NativeNodeAPI_1* node_api = nullptr;
+  OH_ArkUI_GetModuleInterface(ARKUI_NATIVE_NODE, ArkUI_NativeNodeAPI_1,
+                              node_api);
+  if (node_api == nullptr || node_api->disposeNode == nullptr) {
+    FML_LOG(WARNING) << "Inspector node handle: node API missing";
+    return;
+  }
+  node_api->disposeNode(handle);
+}
+
 void CleanupInspectorBindings(napi_env env, int64_t shell_holder) {
   auto& bindings = InspectorBindings();
   for (auto it = bindings.begin(); it != bindings.end();) {
@@ -132,15 +149,13 @@ void CleanupInspectorBindings(napi_env env, int64_t shell_holder) {
       ++it;
       continue;
     }
-    if (UnregisterInspectorTreeGetter(it->handle) == 0) {
-      napi_delete_reference(env, it->frame_node);
-      it = bindings.erase(it);
-    } else {
-      // Keep the FrameNode alive on failure; the platform may still own the
-      // registration. The callback context has already been deactivated.
-      it->shell_holder = 0;
-      ++it;
-    }
+    // UnregisterInspectorTreeGetter deactivates the callback context first and
+    // only fails when nothing is registered on the node, so the handle and the
+    // JS reference are released either way.
+    UnregisterInspectorTreeGetter(it->handle);
+    DisposeInspectorNodeHandle(it->handle);
+    napi_delete_reference(env, it->frame_node);
+    it = bindings.erase(it);
   }
 }
 }  // namespace
@@ -2830,6 +2845,9 @@ napi_value PlatformViewOHOSNapi::nativeRegisterInspectorTreeGetter(
     }
   }
   // args[1] is the host XComponent's FrameNode handed over from ArkTS.
+  // OH_ArkUI_GetNodeHandleFromNapiValue takes a reference on the node that only
+  // a handle dispose releases, so the handle is disposed again whenever the
+  // registration is not kept: on failure here and on unregister.
   ArkUI_NodeHandle handle = nullptr;
   if (OH_ArkUI_GetNodeHandleFromNapiValue(env, args[1], &handle) != 0 ||
       handle == nullptr) {
@@ -2838,6 +2856,7 @@ napi_value PlatformViewOHOSNapi::nativeRegisterInspectorTreeGetter(
   }
   napi_ref frame_ref = nullptr;
   if (napi_create_reference(env, args[1], 1, &frame_ref) != napi_ok) {
+    DisposeInspectorNodeHandle(handle);
     return nullptr;
   }
   const auto result = RegisterInspectorTreeGetter(
@@ -2845,6 +2864,7 @@ napi_value PlatformViewOHOSNapi::nativeRegisterInspectorTreeGetter(
   if (result == 0) {
     bindings.push_back({env, shell_holder, frame_ref, handle});
   } else {
+    DisposeInspectorNodeHandle(handle);
     napi_delete_reference(env, frame_ref);
   }
   return nullptr;
@@ -2864,6 +2884,7 @@ napi_value PlatformViewOHOSNapi::nativeUnregisterInspectorTreeGetter(
     if (it->env == env && it->shell_holder == shell_holder &&
         SameInspectorFrameNode(env, it->frame_node, args[1])) {
       if (UnregisterInspectorTreeGetter(it->handle) == 0) {
+        DisposeInspectorNodeHandle(it->handle);
         napi_delete_reference(env, it->frame_node);
         bindings.erase(it);
       }

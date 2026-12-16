@@ -495,30 +495,47 @@ size_t InspectorRetainedContextCountForTesting() {
   return registrations.contexts.size();
 }
 
-int32_t UnregisterInspectorTreeGetter(ArkUI_NodeHandle node) {
-  const auto& api = LoadInspectorApi();
+int32_t UnregisterInspectorTreeGetterWithApi(
+    ArkUI_NodeHandle node,
+    UnregisterInspectorTreeGetterFn unregister_getter) {
   auto& registrations = Registrations();
   std::shared_ptr<InspectorCallbackContext> context;
   {
     std::lock_guard<std::mutex> lock(registrations.mutex);
     const auto found = registrations.nodes.find(node);
-    if (!api.unregister_getter || found == registrations.nodes.end()) {
+    if (!unregister_getter || found == registrations.nodes.end()) {
       return -1;
     }
     context = found->second;
   }
   context->Deactivate();
   const int32_t result =
-      api.unregister_getter(node, &InspectorTreeGetterTrampoline);
+      unregister_getter(node, &InspectorTreeGetterTrampoline);
   if (result == 0) {
     std::lock_guard<std::mutex> lock(registrations.mutex);
     const auto found = registrations.nodes.find(node);
     if (found != registrations.nodes.end() && found->second == context) {
       registrations.nodes.erase(found);
     }
+    // ArkUI dropped the registration synchronously, so no late callback can
+    // reach this context anymore. Stop retaining it, otherwise repeated page
+    // reattaches exhaust kInspectorMaxRetainedContexts and registration fails.
+    const auto entry = std::find(registrations.contexts.begin(),
+                                 registrations.contexts.end(), context);
+    if (entry != registrations.contexts.end()) {
+      registrations.contexts.erase(entry);
+    }
   }
   FML_LOG(INFO) << "Inspector getter unregistration result: " << result;
   return result;
+}
+
+int32_t UnregisterInspectorTreeGetter(ArkUI_NodeHandle node) {
+  const auto& api = LoadInspectorApi();
+  if (!api.unregister_getter) {
+    return -1;
+  }
+  return UnregisterInspectorTreeGetterWithApi(node, api.unregister_getter);
 }
 
 }  // namespace flutter

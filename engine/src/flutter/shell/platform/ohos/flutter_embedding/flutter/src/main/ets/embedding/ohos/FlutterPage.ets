@@ -18,7 +18,9 @@ const TAG = "FlutterPage";
 /**
  * Hosts one `XComponent` surface for `FlutterPage`. In `onLoad`, resolves `FlutterView` and stores the token from
  * `FlutterView.onSurfaceCreated`; in `onDestroy`, passes that token to `FlutterView.onSurfaceDestroyed` so a stale
- * `onDestroy` after fast route replacement cannot detach the current surface.
+ * `onDestroy` after fast route replacement cannot detach the current surface. In `aboutToDisappear`, passes the same
+ * token to `FlutterView.releaseInspectorTreeGetter`: the inspector registration pins the XComponent node, so it must
+ * be released before ArkUI disposes that node, otherwise `onDestroy` never fires.
  */
 @Component
 struct FlutterSurface {
@@ -46,6 +48,12 @@ struct FlutterSurface {
     } catch (error) {
       Log.w(TAG, 'pushAutofillUiContext(' + source + ') failed: ' + JSON.stringify(error));
     }
+  }
+
+  aboutToDisappear(): void {
+    // Runs before the XComponent node is disposed; onDestroy is too late because the inspector
+    // registration keeps that node alive until the getter is released here.
+    this.flutterView?.releaseInspectorTreeGetter(this.surfaceLifecycleToken);
   }
 
   build() {
