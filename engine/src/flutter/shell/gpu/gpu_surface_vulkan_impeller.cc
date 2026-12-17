@@ -195,13 +195,15 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         context_vk.SetRenderArea(std::nullopt);
       }
 
-      const bool encoded = impeller::RenderToTarget(
-          aiks_context->GetContentContext(),                                //
-          render_target,                                                    //
-          display_list,                                                     //
-          cull_rect,                                                        //
-          /*reset_host_buffer=*/surface_frame.submit_info().frame_boundary  //
-      );
+      // Each Vulkan surface owns its AiksContext and transient host buffers.
+      // Reset them even when an overlay is submitted before the main surface.
+      const bool encoded =
+          impeller::RenderToTarget(aiks_context->GetContentContext(),  //
+                                   render_target,                      //
+                                   display_list,                       //
+                                   cull_rect,                          //
+                                   /*reset_host_buffer=*/true          //
+          );
 #if defined(FML_OS_OHOS)
       if (!encoded) {
         impeller::ScopedImageResidencyRecovery::RecordSubmit(false);
