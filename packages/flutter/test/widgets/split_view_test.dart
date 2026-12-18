@@ -101,6 +101,7 @@ void _setupSplitViewEnvironment(
     enableSquareWindowSplit: enableSquareWindowSplit,
   );
   SplitViewManager().reset();
+  SplitViewManager().setWindowStatus(false);
   SplitViewManager().setRealHomePage(homePage);
   SplitViewManager().initDefaultPlaceholderBuilder();
 
@@ -118,6 +119,7 @@ void _setupSplitViewEnvironment(
 /// ensure test isolation when tests run in randomized order.
 void _resetSplitViewSingletons() {
   SplitViewConfig().reset();
+  SplitViewManager().setWindowStatus(false);
   SplitViewManager().reset();
   SplitViewManager().setRealHomePage(null);
   SplitViewConfigLoader().reset();
@@ -223,6 +225,9 @@ void main() {
       // reset() intentionally does NOT clear realHomePage (it is set by the
       // app layer), so clear it explicitly for test isolation.
       SplitViewManager().setRealHomePage(null);
+      SplitViewManager().setWindowStatus(false);
+    });
+    tearDown(() {
       SplitViewManager().setWindowStatus(false);
     });
 
