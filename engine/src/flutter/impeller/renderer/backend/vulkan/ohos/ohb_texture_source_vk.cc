@@ -246,7 +246,8 @@ OHBTextureSourceVK::OHBTextureSourceVK(
     bool require_readback)
     : TextureSourceVK(
           CreateTextureDescriptorFromNativeWindowBuffer(native_window_buffer,
-                                                        color_space)) {
+                                                        color_space)),
+      device_holder_(context->GetDeviceHolder()) {
   is_valid_ = false;
   if (!native_window_buffer) {
     return;
