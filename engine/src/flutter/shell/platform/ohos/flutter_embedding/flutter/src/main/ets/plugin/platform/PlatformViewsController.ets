@@ -22,7 +22,6 @@ import FlutterNapi from '../../embedding/engine/FlutterNapi';
 import PlatformView, { Params } from './PlatformView';
 import { DVModelParameters, } from '../../view/DynamicView/dynamicView';
 import { createDVModelFromJson } from '../../view/DynamicView/dynamicViewJson';
-import display from '@ohos.display';
 import { FlutterView } from '../../view/FlutterView';
 import { TextureRegistry } from '../../view/TextureRegistry';
 import TextInputPlugin from '../editing/TextInputPlugin';
@@ -34,6 +33,7 @@ import PlatformViewRegistryImpl from './PlatformViewRegistryImpl';
 import DartExecutor from '../../embedding/engine/dart/DartExecutor';
 import { FlutterMutatorView } from '../../embedding/engine/mutatorsstack/FlutterMutatorView';
 import Log from '../../util/Log'
+import DensityUtils from '../../util/DensityUtils'
 import DfxLog from '../../util/DfxLog';
 import PlatformViewFactory from './PlatformViewFactory'
 import { decodePlatformViewCreationParams } from './PlatformViewParamsUtil';
@@ -388,25 +388,29 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @param onComplete - Callback to invoke when resize is complete
    */
   resize(request: PlatformViewResizeRequest, onComplete: PlatformViewBufferResized): void {
-    let physicalWidth: number = this.toPhysicalPixels(request.newLogicalWidth);
-    let physicalHeight: number = this.toPhysicalPixels(request.newLogicalHeight);
+    let nodeWidth: number = this.toNodeLayoutSize(request.newLogicalWidth);
+    let nodeHeight: number = this.toNodeLayoutSize(request.newLogicalHeight);
     let viewId: number = request.viewId;
     Log.i(TAG,
-      `Resize viewId ${viewId}, pw:${physicalWidth}, ph:${physicalHeight},lw:${request.newLogicalWidth}, lh:${request.newLogicalHeight}`);
+      `Resize viewId ${viewId}, nw:${nodeWidth}, nh:${nodeHeight},lw:${request.newLogicalWidth}, lh:${request.newLogicalHeight}`);
 
     let viewWrapper = this.viewWrappers.get(request.viewId)
     let params: DVModelParameters | undefined = viewWrapper?.getDvModel()!.params
 
-    this.setParams(params!, "width", physicalWidth);
-    this.setParams(params!, "height", physicalHeight);
+    this.setParams(params!, "width", nodeWidth);
+    this.setParams(params!, "height", nodeHeight);
 
     let textureId = this.viewIdWithTextureId.get(viewId);
     if (textureId != undefined) {
-      let density = this.getDisplayDensity();
-      this.textureRegistry?.notifyTextureResizing(textureId, request.newLogicalWidth * density, request.newLogicalHeight * density);
+      // The embedded node is laid out in vp, so its pixel size follows the window density.
+      // The display density diverges from it under setDefaultDensityEnabled/setCustomDensity.
+      // Take it from the same helper as the viewport device pixel ratio, so the texture
+      // cannot drift from the Flutter box.
+      let density = DensityUtils.getWindowDensity(this.flutterView?.tryGetUIContext());
+      this.textureRegistry?.notifyTextureResizing(textureId, nodeWidth * density, nodeHeight * density);
     }
 
-    onComplete.run(new PlatformViewBufferSize(physicalWidth, physicalHeight));
+    onComplete.run(new PlatformViewBufferSize(nodeWidth, nodeHeight));
   }
 
   /**
@@ -567,11 +571,10 @@ export default class PlatformViewsController implements PlatformViewsHandler {
       return;
     }
 
-    // params width/height are in logical pixels (vp).  Despite the name,
-    // toPhysicalPixels is effectively an identity function:
-    //   Math.round(px2vp(logical * density)) = Math.round(logical)
-    // so the stored values are already in the same unit as the transform
-    // matrix (logical).  Do NOT divide by density again.
+    // params width/height are in logical pixels (vp).  toNodeLayoutSize is a
+    // plain rounding (Math.round(logical)), so the stored values are already
+    // in the same unit as the transform matrix (logical).  Do NOT divide by
+    // density again.
     let viewWidth = this.getParams(params, "width");
     let viewHeight = this.getParams(params, "height");
     let posLeft: number;
@@ -909,8 +912,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
     let wrappedBuilder: WrappedBuilder<[Params]> = platformView.getView();
     this.flutterView?.setWrappedBuilder(wrappedBuilder);
     this.flutterView?.setPlatformView(platformView);
-    let physicalWidth: number = this.toPhysicalPixels(request.logicalWidth);
-    let physicalHeight: number = this.toPhysicalPixels(request.logicalHeight);
+    let nodeWidth: number = this.toNodeLayoutSize(request.logicalWidth);
+    let nodeHeight: number = this.toNodeLayoutSize(request.logicalHeight);
 
     let nodeController = new EmbeddingNodeController();
     nodeController.setRenderOption(platformView, surfaceId, NodeRenderType.RENDER_TYPE_TEXTURE, request.direction);
@@ -921,8 +924,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
       new PlatformViewInfo(
         platformView,
         surfaceId,
-        physicalWidth,
-        physicalHeight,
+        nodeWidth,
+        nodeHeight,
         request.logicalTop,
         request.logicalLeft,
         request.direction
@@ -933,8 +936,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
     let dvModel = createDVModelFromJson(new DVModelJson("NodeContainer",
       [],
       {
-        "width": physicalWidth,
-        "height": physicalHeight,
+        "width": nodeWidth,
+        "height": nodeHeight,
         "nodeController": nodeController,
         "left": request.logicalLeft,
         "top": request.logicalTop
@@ -1130,43 +1133,20 @@ export default class PlatformViewsController implements PlatformViewsHandler {
   }
 
   /**
-   * Gets the display density.
-   * @returns The display density value
-   * @private
-   */
-  private getDisplayDensity(): number {
-    return display.getDefaultDisplaySync().densityPixels;
-  }
-
-  /**
-   * Converts logical pixels to physical pixels.
+   * Converts logical pixels to the embedded node's layout size.
+   *
+   * The node is laid out in vp and Flutter logical pixels map 1:1 to vp, so this is a plain
+   * rounding. The result is also reported to Dart as the texture size in logical pixels.
+   * Deriving it from the display density (Math.round(px2vp(logical * density))) yields the
+   * same value only while the window density equals the system display density; once
+   * WindowStage.setDefaultDensityEnabled/setCustomDensity make them diverge, the texture
+   * was reported smaller than its Flutter box (black edges) or larger (clipped).
    * @param logicalPixels - The logical pixel value
-   * @returns The physical pixel value
+   * @returns The layout size in vp
    * @private
    */
-  private toPhysicalPixels(logicalPixels: number): number {
-    return Math.round(px2vp(logicalPixels * this.getDisplayDensity()));
-  }
-
-  /**
-   * Converts physical pixels to logical pixels using a specific density.
-   * @param physicalPixels - The physical pixel value
-   * @param displayDensity - The display density to use
-   * @returns The logical pixel value
-   * @private
-   */
-  private toLogicalPixelsByDensity(physicalPixels: number, displayDensity: number): number {
-    return Math.round(physicalPixels / displayDensity);
-  }
-
-  /**
-   * Converts physical pixels to logical pixels using the current display density.
-   * @param physicalPixels - The physical pixel value
-   * @returns The logical pixel value
-   * @private
-   */
-  private toLogicalPixels(physicalPixels: number): number {
-    return this.toLogicalPixelsByDensity(physicalPixels, this.getDisplayDensity());
+  private toNodeLayoutSize(logicalPixels: number): number {
+    return Math.round(logicalPixels);
   }
 
   /**
