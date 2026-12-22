@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -673,8 +674,8 @@ OHOSImageGenerator::~OHOSImageGenerator() {
   }
   for (const auto& kv : cached_pixelmaps_) {
     if (kv.second) {
-      size_t old_size = kv.second->width_ * kv.second->height_ * RBGA8888_BYTES;
-      total_cached_bytes_.fetch_sub(old_size, std::memory_order_relaxed);
+      total_cached_bytes_.fetch_sub(kv.second->ByteSize(),
+                                    std::memory_order_relaxed);
     }
   }
   cached_pixelmaps_.clear();
@@ -722,6 +723,62 @@ SkISize OHOSImageGenerator::GetScaledDimensions(float desired_scale) {
           int(GetInfo().height() * desired_scale)};
 }
 
+std::shared_ptr<OHOSImageGenerator::PixelMapOHOS>
+OHOSImageGenerator::FindCachedPixelMap(uint32_t frame_index,
+                                       const SkImageInfo& info) const {
+  const auto cached = cached_pixelmaps_.find(frame_index);
+  if (cached == cached_pixelmaps_.end()) {
+    return nullptr;
+  }
+  const auto& pixelmap = cached->second;
+  if (static_cast<int>(pixelmap->width_) != info.width() ||
+      static_cast<int>(pixelmap->height_) != info.height()) {
+    FML_LOG(WARNING) << "get changed size:" << pixelmap->width_ << "*"
+                     << pixelmap->height_ << "->" << info.width() << "*"
+                     << info.height();
+    return nullptr;
+  }
+  return pixelmap;
+}
+
+void OHOSImageGenerator::CachePixelMap(
+    uint32_t frame_index,
+    const std::shared_ptr<PixelMapOHOS>& pixelmap) {
+  const size_t bytes = pixelmap->ByteSize();
+  if (bytes > kMaxGlobalCacheSize) {
+    return;
+  }
+  const auto existing = cached_pixelmaps_.find(frame_index);
+  const size_t previous =
+      existing == cached_pixelmaps_.end() ? 0 : existing->second->ByteSize();
+  size_t total = total_cached_bytes_.load(std::memory_order_relaxed);
+  do {
+    if (total < previous || total - previous > kMaxGlobalCacheSize - bytes) {
+      return;
+    }
+  } while (!total_cached_bytes_.compare_exchange_weak(
+      total, total - previous + bytes, std::memory_order_relaxed));
+  cached_pixelmaps_.insert_or_assign(frame_index, pixelmap);
+}
+
+bool OHOSImageGenerator::IsValidPixelRequest(const SkImageInfo& info,
+                                             const void* pixels) const {
+  if (!image_source_) {
+    FML_LOG(ERROR) << "image_source is nullptr";
+    return false;
+  }
+  if (!pixels) {
+    FML_LOG(ERROR) << "pixels is nullptr";
+    return false;
+  }
+  if (info.colorType() != kRGBA_8888_SkColorType) {
+    FML_LOG(ERROR) << "Invalid color type:" << info.colorType() << " "
+                   << to_string();
+    return false;
+  }
+  return true;
+}
+
 bool OHOSImageGenerator::GetPixels(const SkImageInfo& info,
                                    void* pixels,
                                    size_t row_bytes,
@@ -734,64 +791,37 @@ bool OHOSImageGenerator::GetPixels(const SkImageInfo& info,
   if (frame_index == 0) {
     FML_DLOG(INFO) << trace_str;
   }
-  if (image_source_ == nullptr) {
-    FML_LOG(ERROR) << "image_source is nullptr";
+  if (!IsValidPixelRequest(info, pixels)) {
     return false;
   }
 
-  if (info.colorType() != kRGBA_8888_SkColorType) {
-    FML_LOG(ERROR) << "invailed color type:" << std::to_string(info.colorType())
-                   << " " << to_string();
-    return false;
-  }
-
-  std::shared_ptr<PixelMapOHOS> image_pixelmap = nullptr;
-  if (cached_pixelmaps_.find(frame_index) != cached_pixelmaps_.end()) {
-    // find pixelmap from the cache.
-    image_pixelmap = cached_pixelmaps_[frame_index];
-    if ((int)image_pixelmap->width_ != info.width() ||
-        (int)image_pixelmap->height_ != info.height()) {
-      // this cannot happen.
-      image_pixelmap = nullptr;
-      FML_LOG(WARNING) << "get changed size:"
-                       << std::to_string(image_pixelmap->width_) << "*"
-                       << std::to_string(image_pixelmap->height_) << "->"
-                       << std::to_string(info.width()) << "*"
-                       << std::to_string(info.height());
-    }
-  }
-
-  if (image_pixelmap == nullptr) {
+  auto image_pixelmap = FindCachedPixelMap(frame_index, info);
+  const bool hit = image_pixelmap != nullptr;
+  if (!hit) {
     image_pixelmap = CreatePixelMap(info.width(), info.height(), frame_index);
   }
-
-  if (image_pixelmap) {
-    uint32_t buffer_size =
-        image_pixelmap->width_ * image_pixelmap->height_ * RBGA8888_BYTES;
-    std::string read_pixels_trace_str = "size:" + std::to_string(buffer_size) +
-                                        "-stride:" + std::to_string(row_bytes);
-    TRACE_EVENT1("flutter", "Image", "ReadPixels",
-                 read_pixels_trace_str.c_str());
-    if (frame_index == 0) {
-      FML_LOG(INFO) << read_pixels_trace_str;
-    }
-    Image_ErrorCode err_code =
-        image_pixelmap->ReadPixels((uint8_t*)pixels, buffer_size, row_bytes);
-    if (err_code != IMAGE_SUCCESS) {
-      FML_LOG(ERROR) << "Pixelmap ReadPixels failed:" << err_code << " "
-                     << to_string();
-      return false;
-    }
-    if (image_pixelmap &&
-        total_cached_bytes_ <= kMaxGlobalCacheSize - buffer_size) {
-      // Cache animated images to improve performance.
-      cached_pixelmaps_[frame_index] = image_pixelmap;
-      total_cached_bytes_.fetch_add(buffer_size, std::memory_order_relaxed);
-    }
-    return true;
-  } else {
+  if (!image_pixelmap ||
+      image_pixelmap->ByteSize() > std::numeric_limits<uint32_t>::max()) {
     return false;
   }
+  const auto buffer_size = static_cast<uint32_t>(image_pixelmap->ByteSize());
+  std::string read_pixels_trace_str = "size:" + std::to_string(buffer_size) +
+                                      "-stride:" + std::to_string(row_bytes);
+  TRACE_EVENT1("flutter", "Image", "ReadPixels", read_pixels_trace_str.c_str());
+  if (frame_index == 0) {
+    FML_LOG(INFO) << read_pixels_trace_str;
+  }
+  Image_ErrorCode err_code = image_pixelmap->ReadPixels(
+      static_cast<uint8_t*>(pixels), buffer_size, row_bytes);
+  if (err_code != IMAGE_SUCCESS) {
+    FML_LOG(ERROR) << "Pixelmap ReadPixels failed:" << err_code << " "
+                   << to_string();
+    return false;
+  }
+  if (!hit) {
+    CachePixelMap(frame_index, image_pixelmap);
+  }
+  return true;
 }
 
 uint32_t OHOSImageGenerator::GetColorSpace(unsigned int frame_index) {

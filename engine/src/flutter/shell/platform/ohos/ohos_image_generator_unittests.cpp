@@ -142,6 +142,9 @@ std::vector<uint8_t> MakeWebpBytes(uint16_t loop, bool with_anim = true) {
   return bytes;
 }
 
+constexpr size_t kPngSide = 2;
+constexpr size_t kPngRgbaBytes = kPngSide * kPngSide * RBGA8888_BYTES;
+
 sk_sp<SkData> RealPngData() {
   static const uint8_t kPng[] = {
       137, 80, 78,  71, 13, 10, 26,  10, 0,  0,   0,   13, 73,  72,  68,  82,
@@ -402,7 +405,100 @@ TEST_F(OHOSImageGeneratorTest, GetPixelsDecodesCachesAndRepeats) {
   EXPECT_EQ(buffer[0], 255);
   ASSERT_EQ(generator->cached_pixelmaps_.size(), 1u);
   EXPECT_NE(generator->cached_pixelmaps_[0], nullptr);
-  EXPECT_EQ(OHOSImageGenerator::total_cached_bytes_.load(), 2u * 16u);
+  // OHOS 3.44.9-dev: a second read must not consume another frame's budget.
+  EXPECT_EQ(OHOSImageGenerator::total_cached_bytes_.load(), sizeof(buffer));
+  generator.reset();
+  EXPECT_EQ(OHOSImageGenerator::total_cached_bytes_.load(), 0u);
+}
+
+TEST_F(OHOSImageGeneratorTest, CacheBudgetTracksLiveFramesAcrossGenerators) {
+  auto first = MakeRealGenerator();
+  auto second = MakeRealGenerator();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  const auto info = first->GetInfo();
+  uint8_t buffer[kPngRgbaBytes] = {};
+  const size_t bytes = sizeof(buffer);
+  auto& total = OHOSImageGenerator::total_cached_bytes_;
+  ASSERT_TRUE(
+      first->GetPixels(info, buffer, info.minRowBytes(), 0, std::nullopt));
+  EXPECT_EQ(total.load(), bytes);
+  EXPECT_FALSE(second->GetPixels(info, buffer, 1, 0, std::nullopt));
+  EXPECT_TRUE(second->cached_pixelmaps_.empty());
+  EXPECT_EQ(total.load(), bytes);
+  ASSERT_TRUE(
+      second->GetPixels(info, buffer, info.minRowBytes(), 0, std::nullopt));
+  constexpr size_t kLiveGeneratorCount = 2;
+  EXPECT_EQ(total.load(), bytes * kLiveGeneratorCount);
+  first.reset();
+  EXPECT_EQ(total.load(), bytes);
+  ASSERT_TRUE(
+      second->GetPixels(info, buffer, info.minRowBytes(), 0, std::nullopt));
+  EXPECT_EQ(total.load(), bytes);
+  second.reset();
+  EXPECT_EQ(total.load(), 0u);
+}
+
+TEST_F(OHOSImageGeneratorTest, ResizeOnlyReplacesAfterSuccessfulRead) {
+  auto generator = MakeRealGenerator();
+  ASSERT_TRUE(generator);
+  const auto full = generator->GetInfo();
+  const auto small = full.makeWH(1, 1);
+  auto& total = OHOSImageGenerator::total_cached_bytes_;
+  uint8_t buffer[kPngRgbaBytes] = {};
+  ASSERT_TRUE(
+      generator->GetPixels(full, buffer, full.minRowBytes(), 0, std::nullopt));
+  ASSERT_EQ(total.load(), sizeof(buffer));
+  EXPECT_FALSE(generator->GetPixels(small, buffer, 1, 0, std::nullopt));
+  EXPECT_EQ(total.load(), sizeof(buffer));
+  ASSERT_TRUE(generator->GetPixels(small, buffer, small.minRowBytes(), 0,
+                                   std::nullopt));
+  EXPECT_EQ(total.load(), small.computeMinByteSize());
+  EXPECT_EQ(generator->cached_pixelmaps_.size(), 1u);
+  ASSERT_TRUE(
+      generator->GetPixels(full, buffer, full.minRowBytes(), 0, std::nullopt));
+  EXPECT_EQ(total.load(), sizeof(buffer));
+  EXPECT_EQ(buffer[0], std::numeric_limits<uint8_t>::max());
+  generator.reset();
+  EXPECT_EQ(total.load(), 0u);
+}
+
+TEST_F(OHOSImageGeneratorTest, CacheHonorsCapacityAndReleasesSpace) {
+  // Exercise the actual reservation path without allocating a GiB or
+  // assigning a synthetic balance to the process-wide counter.
+  auto first = MakeRealGenerator();
+  auto second = MakeRealGenerator();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  constexpr size_t kLimit = OHOSImageGenerator::kMaxGlobalCacheSize;
+  constexpr uint32_t kFrameWidth = 1024;
+  constexpr uint32_t kRowBytes = kFrameWidth * RBGA8888_BYTES;
+  constexpr uint32_t kRowsAtCapacity = kLimit / kRowBytes;
+  FakeDmaPixelMap full(kFrameWidth, kRowsAtCapacity, PIXEL_FORMAT_RGBA_8888,
+                       kRowBytes, IMAGE_ALLOCATOR_TYPE_AUTO);
+  FakeDmaPixelMap oversized(kFrameWidth, kRowsAtCapacity + 1,
+                            PIXEL_FORMAT_RGBA_8888, kRowBytes,
+                            IMAGE_ALLOCATOR_TYPE_AUTO);
+  auto& total = OHOSImageGenerator::total_cached_bytes_;
+  first->CachePixelMap(0, oversized.pm);
+  EXPECT_TRUE(first->cached_pixelmaps_.empty());
+  EXPECT_EQ(total.load(), 0u);
+  first->CachePixelMap(0, full.pm);
+  EXPECT_EQ(total.load(), kLimit);
+  const auto info = second->GetInfo();
+  uint8_t buffer[kPngRgbaBytes] = {};
+  ASSERT_TRUE(
+      second->GetPixels(info, buffer, info.minRowBytes(), 0, std::nullopt));
+  EXPECT_EQ(buffer[0], std::numeric_limits<uint8_t>::max());
+  EXPECT_TRUE(second->cached_pixelmaps_.empty());
+  EXPECT_EQ(total.load(), kLimit);
+  first.reset();
+  EXPECT_EQ(total.load(), 0u);
+  ASSERT_TRUE(
+      second->GetPixels(info, buffer, info.minRowBytes(), 0, std::nullopt));
+  EXPECT_EQ(total.load(), sizeof(buffer));
+  second.reset();
+  EXPECT_EQ(total.load(), 0u);
 }
 
 TEST_F(OHOSImageGeneratorTest, GetColorSpacePrecedence) {

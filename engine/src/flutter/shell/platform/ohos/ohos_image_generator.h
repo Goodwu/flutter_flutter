@@ -10,6 +10,7 @@
 #include <multimedia/image_framework/image/image_common.h>
 #include <multimedia/image_framework/image/image_source_native.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -58,6 +59,10 @@ class OHOSImageGenerator : public ImageGenerator {
     bool IsValid() const {
       return pixelmap_ != nullptr && width_ != 0 && height_ != 0;
     };
+
+    size_t ByteSize() const {
+      return static_cast<size_t>(width_) * height_ * RBGA8888_BYTES;
+    }
 
     Image_ErrorCode ReadPixels(uint8_t* dst_buffer,
                                uint32_t buffer_size,
@@ -138,6 +143,15 @@ class OHOSImageGenerator : public ImageGenerator {
   static std::atomic<size_t> total_cached_bytes_;
   // 最大全局缓存大小
   static constexpr size_t kMaxGlobalCacheSize = IMAGE_MAX_CACHE_SIZE;
+
+  bool IsValidPixelRequest(const SkImageInfo& info, const void* pixels) const;
+
+  std::shared_ptr<PixelMapOHOS> FindCachedPixelMap(
+      uint32_t frame_index,
+      const SkImageInfo& info) const;
+
+  void CachePixelMap(uint32_t frame_index,
+                     const std::shared_ptr<PixelMapOHOS>& pixelmap);
 
   std::map<uint32_t, std::shared_ptr<PixelMapOHOS>> cached_pixelmaps_;
   std::map<uint32_t, uint32_t> cached_colorspaces_;
