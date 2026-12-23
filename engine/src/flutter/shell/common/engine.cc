@@ -522,12 +522,12 @@ void Engine::Render(int64_t view_id,
   }
 
   if (layer_tree->frame_size().IsEmpty()) {
-    FML_LOG(WARNING) << "engin Render frame_size is empty";
+    FML_LOG(WARNING) << "engine Render frame_size is empty";
   }
 
   // Ensure frame dimensions are sane.
   if (layer_tree->frame_size().IsEmpty() || device_pixel_ratio <= 0.0f) {
-    FML_LOG(WARNING) << "engin Render device_pixel_ratio <= 0";
+    FML_LOG(WARNING) << "engine Render device_pixel_ratio <= 0";
     return;
   }
 
