@@ -720,27 +720,41 @@ void main() {
       feedback.dispose();
     });
 
-    testWidgets('Selecting dates vibrates', (WidgetTester tester) async {
-      await preparePicker(tester, (Future<DateTimeRange?> range) async {
-        await tester.tap(find.text('10').first);
-        await tester.pump(hapticFeedbackInterval);
-        expect(feedback.hapticCount, 1);
-        await tester.tap(find.text('12').first);
-        await tester.pump(hapticFeedbackInterval);
-        expect(feedback.hapticCount, 2);
-        await tester.tap(find.text('14').first);
-        await tester.pump(hapticFeedbackInterval);
-        expect(feedback.hapticCount, 3);
-      });
-    });
+    testWidgets(
+      'Selecting dates vibrates',
+      (WidgetTester tester) async {
+        await preparePicker(tester, (Future<DateTimeRange?> range) async {
+          await tester.tap(find.text('10').first);
+          await tester.pump(hapticFeedbackInterval);
+          expect(feedback.hapticCount, 1);
+          await tester.tap(find.text('12').first);
+          await tester.pump(hapticFeedbackInterval);
+          expect(feedback.hapticCount, 2);
+          await tester.tap(find.text('14').first);
+          await tester.pump(hapticFeedbackInterval);
+          expect(feedback.hapticCount, 3);
+        });
+      },
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.android,
+        TargetPlatform.ohos,
+      }),
+    );
 
-    testWidgets('Tapping unselectable date does not vibrate', (WidgetTester tester) async {
-      await preparePicker(tester, (Future<DateTimeRange?> range) async {
-        await tester.tap(find.text('8').first);
-        await tester.pump(hapticFeedbackInterval);
-        expect(feedback.hapticCount, 0);
-      });
-    });
+    testWidgets(
+      'Tapping unselectable date does not vibrate',
+      (WidgetTester tester) async {
+        await preparePicker(tester, (Future<DateTimeRange?> range) async {
+          await tester.tap(find.text('8').first);
+          await tester.pump(hapticFeedbackInterval);
+          expect(feedback.hapticCount, 0);
+        });
+      },
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.android,
+        TargetPlatform.ohos,
+      }),
+    );
   });
 
   group('Keyboard navigation', () {

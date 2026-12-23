@@ -974,14 +974,14 @@ void main() {
       // Select 1 more character by dragging end handle to trigger feedback.
       await gesture.moveTo(endPos);
       expect(paragraph.selections[0], const TextSelection(baseOffset: 4, extentOffset: 8));
-      // Only Android vibrate when dragging the handle.
+      // Only Android and OpenHarmony vibrate when dragging the handle.
       switch (defaultTargetPlatform) {
         case TargetPlatform.android:
+        case TargetPlatform.ohos:
           expect(
             log.last,
             isMethodCall('HapticFeedback.vibrate', arguments: 'HapticFeedbackType.selectionClick'),
           );
-        case TargetPlatform.ohos:
         case TargetPlatform.fuchsia:
         case TargetPlatform.iOS:
         case TargetPlatform.linux:
@@ -991,7 +991,7 @@ void main() {
       }
       await gesture.up();
     },
-    variant: TargetPlatformVariant.all(excluding: <TargetPlatform>{TargetPlatform.ohos}),
+    variant: TargetPlatformVariant.all(),
   );
 
   group('SelectionArea integration', () {

@@ -206,6 +206,57 @@ void main() {
       expect(feedback.clickSoundCount, 1);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   });
+
+  group('Feedback on OpenHarmony', () {
+    testWidgets('forTap', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        TestWidget(
+          tapHandler: (BuildContext context) {
+            return () => Feedback.forTap(context);
+          },
+        ),
+      );
+
+      await tester.tap(find.text('X'));
+      await tester.pumpAndSettle(kWaitDuration);
+      // The OpenHarmony embedding does not play a system click sound for taps
+      // yet, so a tap produces neither a sound nor a vibration.
+      expect(feedback.hapticCount, 0);
+      expect(feedback.clickSoundCount, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+
+    testWidgets('forLongPress', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        TestWidget(
+          longPressHandler: (BuildContext context) {
+            return () => Feedback.forLongPress(context);
+          },
+        ),
+      );
+
+      await tester.longPress(find.text('X'));
+      await tester.pumpAndSettle(kWaitDuration);
+      expect(feedback.hapticCount, 1);
+      expect(feedback.clickSoundCount, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+
+    testWidgets('wrapForLongPress', (WidgetTester tester) async {
+      var callbackCount = 0;
+      await tester.pumpWidget(
+        TestWidget(
+          longPressHandler: (BuildContext context) {
+            return Feedback.wrapForLongPress(() => callbackCount++, context)!;
+          },
+        ),
+      );
+
+      await tester.longPress(find.text('X'));
+      await tester.pumpAndSettle(kWaitDuration);
+      expect(feedback.hapticCount, 1);
+      expect(feedback.clickSoundCount, 0);
+      expect(callbackCount, 1);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+  });
 }
 
 class TestWidget extends StatelessWidget {

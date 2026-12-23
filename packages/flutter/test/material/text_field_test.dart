@@ -4112,7 +4112,7 @@ void main() {
     expect(controller.selection.baseOffset, 4);
     expect(controller.selection.extentOffset, 11);
     expect(feedback.hapticCount, 2);
-  }, skip: true); // OHOS not supported
+  });
 
   testWidgets('Dragging a collapsed handle should trigger feedback.', (WidgetTester tester) async {
     final feedback = FeedbackTester();
@@ -6630,7 +6630,7 @@ void main() {
     await tester.pumpAndSettle(const Duration(seconds: 1));
     expect(feedback.clickSoundCount, 0);
     expect(feedback.hapticCount, 1);
-  }, skip: true); // OHOS not supported
+  });
 
   testWidgets('Text field drops selection color when losing focus', (WidgetTester tester) async {
     // Regression test for https://github.com/flutter/flutter/issues/103341.

@@ -128,7 +128,8 @@ abstract final class Feedback {
   /// On Android the platform-typical vibration is triggered. On iOS a
   /// heavy-impact haptic feedback is triggered alongside the click system
   /// sound, which was observed to be the default behavior on a physical iPhone
-  /// 15 Pro running iOS version 17.5.
+  /// 15 Pro running iOS version 17.5. On OpenHarmony the platform-typical
+  /// vibration is triggered, matching [TargetPlatform.android].
   ///
   /// See also:
   ///
@@ -139,6 +140,7 @@ abstract final class Feedback {
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
       case TargetPlatform.fuchsia:
+      case TargetPlatform.ohos:
         return HapticFeedback.vibrate();
       case TargetPlatform.iOS:
         return Future.wait(<Future<void>>[
@@ -148,7 +150,6 @@ abstract final class Feedback {
       case TargetPlatform.linux:
       case TargetPlatform.macOS:
       case TargetPlatform.windows:
-      case TargetPlatform.ohos:
         return Future<void>.value();
     }
   }
@@ -156,8 +157,8 @@ abstract final class Feedback {
   /// Wraps a [GestureLongPressCallback] to provide platform specific feedback
   /// for a long press before the provided callback is executed.
   ///
-  /// On Android the platform-typical vibration is triggered. On iOS a
-  /// heavy-impact haptic feedback is triggered alongside the click system
+  /// On Android and OpenHarmony the platform-typical vibration is triggered. On
+  /// iOS a heavy-impact haptic feedback is triggered alongside the click system
   /// sound, which was observed to be the default behavior on a physical iPhone
   /// 15 Pro running iOS version 17.5.
   ///
