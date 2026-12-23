@@ -248,6 +248,12 @@ locale MakeLocale(const char* language,
 
 constexpr napi_status kStubFailure = napi_generic_failure;
 
+// Positions in the raw ArkTS handlePlatformMessage callback (channel,
+// message, response id, message data) that FlutterViewHandlePlatformMessage
+// hands to napi_call_function.
+constexpr size_t kHandlePlatformMessageArgumentCount = 4;
+constexpr size_t kMessageDataArgument = 3;
+
 inline napi_env FakeNapiEnv() {
   return FakeHandle<napi_env>::get();
 }
@@ -3599,8 +3605,8 @@ TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageDataArgumentIsUndefined) {
                "ch", fml::MallocMapping::Copy(payload, payload + 4), nullptr));
   });
   EXPECT_EQ(StubNapiCallFunctionCount(), 1u);
-  ASSERT_EQ(StubNapiLastCallArgCount(), 4u);
-  EXPECT_EQ(StubNapiLastCallArgAt(3), undefined);
+  ASSERT_EQ(StubNapiLastCallArgCount(), kHandlePlatformMessageArgumentCount);
+  EXPECT_EQ(StubNapiLastCallArgAt(kMessageDataArgument), undefined);
   ASSERT_EQ(StubNapiRecordedStringCount(), 1u);
   EXPECT_STREQ(StubNapiRecordedStringAt(0), "ch");
 }
