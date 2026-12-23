@@ -54,6 +54,9 @@ void StubNapiFailUnwrap(napi_status s);
 void StubNapiFailCallFunction(napi_status s);
 // Number of napi_call_function invocations since the last StubNapiReset().
 size_t StubNapiCallFunctionCount(void);
+// Arguments of the last napi_call_function since the last StubNapiReset().
+size_t StubNapiLastCallArgCount(void);
+napi_value StubNapiLastCallArgAt(size_t index);
 void StubNapiFailNamedProperty(napi_status s);
 void StubNapiFailCbInfo(napi_status s);
 void StubNapiSetLastErrorNull(int enable);

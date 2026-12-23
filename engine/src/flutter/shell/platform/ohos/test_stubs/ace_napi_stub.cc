@@ -27,6 +27,7 @@ napi_extended_error_info g_error_info = {
 // registration is kept instead of only the latest one.
 constexpr size_t kMaxRegisteredNapiModules = 16;
 constexpr size_t kArrayBufferHandleTag = 6;
+constexpr size_t kMaxRecordedCallArgs = 8;
 
 struct NapiStubState {
   napi_valuetype valuetype = napi_undefined;
@@ -94,6 +95,8 @@ struct NapiStubState {
   napi_status fail_named_property = napi_ok;
   napi_status fail_call_function = napi_ok;
   size_t call_function_count = 0;
+  size_t last_call_argc = 0;
+  std::array<napi_value, kMaxRecordedCallArgs> last_call_argv = {};
   napi_status fail_cb_info = napi_ok;
   int last_error_null = 0;
   int last_error_message_null = 0;
@@ -861,6 +864,12 @@ extern "C" napi_status napi_call_function(napi_env env,
                                           const napi_value* argv,
                                           napi_value* result) {
   g_napi_stub.call_function_count++;
+  g_napi_stub.last_call_argc = argc;
+  if (argv != nullptr) {
+    for (size_t i = 0; i < argc && i < kMaxRecordedCallArgs; i++) {
+      g_napi_stub.last_call_argv[i] = argv[i];
+    }
+  }
   if (g_napi_stub.fail_call_function != napi_ok) {
     napi_status s = g_napi_stub.fail_call_function;
     g_napi_stub.fail_call_function = napi_ok;
@@ -1115,6 +1124,15 @@ extern "C" void StubNapiFailCallFunction(napi_status s) {
 
 extern "C" size_t StubNapiCallFunctionCount(void) {
   return g_napi_stub.call_function_count;
+}
+
+extern "C" size_t StubNapiLastCallArgCount(void) {
+  return g_napi_stub.last_call_argc;
+}
+
+extern "C" napi_value StubNapiLastCallArgAt(size_t index) {
+  return index < kMaxRecordedCallArgs ? g_napi_stub.last_call_argv[index]
+                                      : nullptr;
 }
 
 extern "C" void StubNapiFailCbInfo(napi_status s) {
