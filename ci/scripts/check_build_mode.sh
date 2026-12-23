@@ -27,6 +27,19 @@ check_deps_changed() {
     git -C "$git_dir" diff --name-only "$commit_id" | grep -qE "(^|/)DEPS(_ohos)?$"
 }
 
+# Check if the engine sources that require a full build (dart:ui, the Impeller
+# shaders and shader library, ...) have been modified since the given commit.
+# The prefix is optional so the check works for both the monorepo and the
+# engine repository.
+check_full_build_sources_changed() {
+    local commit_id="$1"
+    local git_dir="$2"
+    local sources="^(engine/src/flutter/)?(lib/ui|lib/web_ui|lib/gpu|lib/snapshot|flutter_frontend_server|sky/packages/sky_engine|skia|impeller/entity/shaders|impeller/compiler|impeller/tessellator|tools/path_ops|tools/const_finder)/"
+    git -C "$git_dir" diff --name-only "$commit_id" \
+        | grep -vE "^(engine/src/flutter/)?lib/web_ui/(dev|test)/" \
+        | grep -qE "$sources"
+}
+
 check_build_mode() {
     local root_dir="$1"
     local src_dir="$2"
@@ -72,6 +85,11 @@ check_build_mode() {
         set_full_build "DEPS or DEPS_ohos file has been modified"
     fi
 
+    # Full-build-only artifact sources changed -> full build
+    if check_full_build_sources_changed "$commit_id" "$root_path"; then
+        set_full_build "Sources of full-build-only artifacts have been modified"
+    fi
+
     # Check DEPS changes against local version
     local last_version_file="$PROJECT_DIR/${flutter_dir}/bin/internal/engine.ohos.har.version"
     if [[ ! -f "$last_version_file" ]]; then
@@ -85,6 +103,9 @@ check_build_mode() {
     log_info "Last version: $last_version"
     if check_deps_changed "$last_version" "$root_path"; then
         set_full_build "DEPS or DEPS_ohos file has been modified (release version)"
+    fi
+    if check_full_build_sources_changed "$last_version" "$root_path"; then
+        set_full_build "Sources of full-build-only artifacts have been modified (release version)"
     fi
 }
 
