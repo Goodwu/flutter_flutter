@@ -81,10 +81,7 @@ interface PendingMessage {
   message: ArrayBuffer;
   /** The reply ID for responding to the message. */
   replyId: number;
-  /**
-   * Always `undefined`: native no longer converts the payload for it. See
-   * handlePlatformMessage; the argument will be deprecated in a later update.
-   */
+  /** Additional message data. */
   messageData: number;
 }
 
