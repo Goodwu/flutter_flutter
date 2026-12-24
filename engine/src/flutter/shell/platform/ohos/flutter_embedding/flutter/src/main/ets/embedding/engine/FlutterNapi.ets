@@ -81,7 +81,10 @@ interface PendingMessage {
   message: ArrayBuffer;
   /** The reply ID for responding to the message. */
   replyId: number;
-  /** Additional message data. */
+  /**
+   * Always `undefined`: native no longer converts the payload for it. See
+   * handlePlatformMessage; the argument will be deprecated in a later update.
+   */
   messageData: number;
 }
 
@@ -743,7 +746,10 @@ export default class FlutterNapi {
    * @param channel - The channel name for the message
    * @param message - The message data as an ArrayBuffer
    * @param replyId - The reply ID for responding to the message
-   * @param messageData - Additional message data
+   * @param messageData - Unused. Native used to pass a UTF-8 copy of the
+   *     payload here; it now passes `undefined` for every message and no
+   *     handler reads the argument. It will be marked deprecated in a later
+   *     interface update and stays in the signature only until then.
    */
   handlePlatformMessage(channel: string, message: ArrayBuffer, replyId: number, messageData: number): void {
     Log.d(TAG, "called handlePlatformMessage Channel: " + channel + ". Response ID: " + replyId);

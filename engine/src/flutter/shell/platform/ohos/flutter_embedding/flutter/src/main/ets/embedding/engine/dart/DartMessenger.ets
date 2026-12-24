@@ -161,7 +161,10 @@ export class DartMessenger implements BinaryMessenger, PlatformMessageHandler {
    * @param channel - The channel name for the message
    * @param message - The message data as an ArrayBuffer
    * @param replyId - The reply ID for responding to the message
-   * @param messageData - Additional message data
+   * @param messageData - Unused. Native used to pass a UTF-8 copy of the
+   *     payload here; it now passes `undefined` for every message and no
+   *     handler reads the argument. It will be marked deprecated in a later
+   *     interface update and stays in the signature only until then.
    */
   handleMessageFromDart(channel: String, message: ArrayBuffer, replyId: number, messageData: number): void {
     Log.d(TAG, "Received message from Dart over channel '" + channel + "'");
