@@ -8,6 +8,7 @@ import { ImagePinSurface } from './ImagePinHost';
 import ImagePinViewController from './ImagePinViewController';
 import FlutterEngine, { HostVisibilityProvider } from '../embedding/engine/FlutterEngine';
 import Log from '../util/Log';
+import DensityUtils from '../util/DensityUtils';
 import DfxLog from '../util/DfxLog';
 import { DVModel, DVModelChildren, DVModelEvents, DVModelParameters } from './DynamicView/dynamicView';
 import { display } from '@kit.ArkUI'
@@ -343,28 +344,11 @@ export class FlutterView implements HostVisibilityProvider {
   private displayInfo?: display.Display;
 
   /**
-   * Returns the effective density of the current window.
-   *
-   * display.getDefaultDisplaySync().densityPixels is the global system density and does not
-   * reflect the density of a window adjusted via WindowStage.setDefaultDensityEnabled or
-   * setCustomDensity; the uiObserver densityUpdate event is not emitted when the system
-   * display-size setting changes. Derive the window density from UIContext.px2vp(1) instead:
-   * a window pinned to the default density reports the default density, other windows follow
-   * the system density. Falls back to the system density when no UIContext is available
-   * (previous behavior).
+   * Returns the effective density of the window this view is attached to, which is used as
+   * the viewport device pixel ratio. See DensityUtils.getWindowDensity().
    */
   private getEffectiveDensity(): number {
-    const sysDensity = display.getDefaultDisplaySync().densityPixels;
-    try {
-      const uiContext = this.tryGetUIContext();
-      const vpPerPx = uiContext?.px2vp(1) ?? 0;
-      if (vpPerPx > 0 && Number.isFinite(vpPerPx)) {
-        return 1 / vpPerPx;
-      }
-    } catch (e) {
-      Log.e(TAG, 'getEffectiveDensity error: ' + JSON.stringify(e));
-    }
-    return sysDensity;
+    return DensityUtils.getWindowDensity(this.tryGetUIContext());
   }
   private keyboardManager: KeyboardManager | null = null;
   private statusBarClickChannel: StatusBarClickChannel | null = null;
@@ -1273,8 +1257,9 @@ export class FlutterView implements HostVisibilityProvider {
 
   /**
    * Safely obtains UIContext. Before loadContent completes, getUIContext() may throw on some API levels.
+   * Platform views use it to derive the same window density as the viewport.
    */
-  private tryGetUIContext(): UIContext | undefined {
+  tryGetUIContext(): UIContext | undefined {
     if (this.mainWindow == null) {
       return undefined;
     }

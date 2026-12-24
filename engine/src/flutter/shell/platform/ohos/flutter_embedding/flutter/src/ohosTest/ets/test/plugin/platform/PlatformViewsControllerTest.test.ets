@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 import { describe, expect, it } from '@ohos/hypium';
-import { NodeRenderType } from '@kit.ArkUI';
+import { NodeRenderType, display, UIContext } from '@kit.ArkUI';
 import common from '@ohos.app.ability.common';
 import Any from '../../../../../main/ets/plugin/common/Any';
 import {
@@ -39,6 +39,7 @@ import PlatformViewFactory from '../../../../../main/ets/plugin/platform/Platfor
 import { DVModel, DVModelParameters, DVModelEvents, DVModelChildren } from '../../../../../main/ets/view/DynamicView/dynamicView';
 import PlatformViewRegistryImpl from '../../../../../main/ets/plugin/platform/PlatformViewRegistryImpl';
 import PlatformViewsController from '../../../../../main/ets/plugin/platform/PlatformViewsController';
+import DensityUtils from '../../../../../main/ets/util/DensityUtils';
 
 const platformViewsController: PlatformViewsController = new PlatformViewsController();
 const direction: Direction = 100;
@@ -127,6 +128,9 @@ class FakeHandoffPlatformViewFactory extends PlatformViewFactory {
 }
 
 class FakeFlutterViewHost {
+  tryGetUIContext(): UIContext | undefined {
+    return undefined;
+  }
   private dVModel: DVModel =
     new DVModel('Stack', new DVModelParameters(), new DVModelEvents(), new DVModelChildren(), null);
   surfaceId: string = '';
@@ -185,6 +189,9 @@ class FakeBufferResized extends PlatformViewBufferResized {
 
 class FakeTextureRegistry implements TextureRegistry {
   unregisteredTextureIds: Array<number> = new Array<number>();
+  resizingTextureId: number = -1;
+  resizingWidth: number = 0;
+  resizingHeight: number = 0;
 
   createSurfaceTexture(): SurfaceTextureEntry {
     return new FakeSurfaceTextureEntry();
@@ -215,7 +222,10 @@ class FakeTextureRegistry implements TextureRegistry {
   setTextureBufferSize(_textureId: number, _width: number, _height: number): void {
   }
 
-  notifyTextureResizing(_textureId: number, _width: number, _height: number): void {
+  notifyTextureResizing(textureId: number, width: number, height: number): void {
+    this.resizingTextureId = textureId;
+    this.resizingWidth = width;
+    this.resizingHeight = height;
   }
 
   setExternalNativeImage(_textureId: number, _native_image: number): boolean {
@@ -357,12 +367,17 @@ function activeMap(controller: ESObject, create: boolean): Any {
   return controller.getActiveTouches(params, create);
 }
 
+// The registry handed to the controller by the last attachController() call, so that tests can
+// inspect what the controller reported to it.
+let lastTextureRegistry: FakeTextureRegistry = new FakeTextureRegistry();
+
 function attachController(controller: PlatformViewsController,
   factory: PlatformViewFactory): FakeFlutterViewHost {
   const registry: PlatformViewRegistryImpl = controller.getRegistry() as PlatformViewRegistryImpl;
   registry.registerViewFactory(VIEW_TYPE, factory);
   const messenger: FakeBinaryMessenger = new FakeBinaryMessenger();
-  controller.attach(getContext() as common.Context, new FakeTextureRegistry(), messenger as Any as DartExecutor);
+  lastTextureRegistry = new FakeTextureRegistry();
+  controller.attach(getContext() as common.Context, lastTextureRegistry, messenger as Any as DartExecutor);
   const host: FakeFlutterViewHost = new FakeFlutterViewHost();
   controller.attachToView(host as Any as FlutterView);
   return host;
@@ -598,27 +613,9 @@ export default function PlatformViewsControllerTest() {
       expect(threw).assertEqual(false);
     });
 
-    it('getDisplayDensity returns a number when invoked on platform controller', 0, () => {
+    it('toNodeLayoutSize via bracket access', 0, () => {
       const ctl: Any = new PlatformViewsController();
-      const density: number = ctl.getDisplayDensity();
-      expect(typeof density).assertEqual('number');
-    });
-
-    it('toPhysicalPixels via bracket access', 0, () => {
-      const ctl: Any = new PlatformViewsController();
-      const fn: Function = ctl['toPhysicalPixels'];
-      expect(fn !== undefined).assertEqual(true);
-    });
-
-    it('toLogicalPixels via bracket access', 0, () => {
-      const ctl: Any = new PlatformViewsController();
-      const fn: Function = ctl['toLogicalPixels'];
-      expect(fn !== undefined).assertEqual(true);
-    });
-
-    it('toLogicalPixelsByDensity via bracket access', 0, () => {
-      const ctl: Any = new PlatformViewsController();
-      const fn: Function = ctl['toLogicalPixelsByDensity'];
+      const fn: Function = ctl['toNodeLayoutSize'];
       expect(fn !== undefined).assertEqual(true);
     });
 
@@ -1228,12 +1225,43 @@ export default function PlatformViewsControllerTest() {
       }
       expect(threw).assertEqual(false);
       expect(cb.count).assertEqual(1);
-      expect(cb.lastWidth).assertEqual(120); // toPhysicalPixels is identity for logical
+      expect(cb.lastWidth).assertEqual(120); // toNodeLayoutSize is identity for logical
       expect(cb.lastHeight).assertEqual(60);
       const params: Record<string, Any> =
         controller.viewWrappers.get(84).getDvModel().getLayoutParams() as Record<string, Any>;
       expect(params['width']).assertEqual(120);
       expect(params['height']).assertEqual(60);
+      controller.detachFromView();
+      controller.detach();
+    });
+
+    it('window density falls back to the system density without a UI context', 0, () => {
+      // resize() goes through this helper; the views of these tests have no window, so the
+      // expected texture size below is the node size in system-density pixels.
+      expect(DensityUtils.getWindowDensity(undefined)).assertEqual(display.getDefaultDisplaySync().densityPixels);
+    });
+
+    it('resize sizes the texture from the rounded logical size in window pixels', 0, () => {
+      const controller: ESObject = new PlatformViewsController();
+      const factory: FakePlatformViewFactory = new FakePlatformViewFactory();
+      attachController(controller as Any as PlatformViewsController, factory);
+      controller.createForTextureLayer(makeRequest(85));
+      const cb: FakeBufferResized = new FakeBufferResized();
+      let threw = false;
+      try {
+        controller.resize(new PlatformViewResizeRequest(85, 120.6, 60.4), cb);
+      } catch (e) {
+        threw = true;
+      }
+      expect(threw).assertEqual(false);
+      // Dart sizes the texture layer with the reported value, so it has to be the logical size.
+      expect(cb.lastWidth).assertEqual(121);
+      expect(cb.lastHeight).assertEqual(60);
+      // The buffer behind it is that same size in window pixels. Sizing it in display pixels
+      // is what left black edges under WindowStage.setDefaultDensityEnabled(true).
+      expect(lastTextureRegistry.resizingTextureId).assertEqual(100);
+      expect(lastTextureRegistry.resizingWidth).assertEqual(121 * vp2px(1));
+      expect(lastTextureRegistry.resizingHeight).assertEqual(60 * vp2px(1));
       controller.detachFromView();
       controller.detach();
     });
