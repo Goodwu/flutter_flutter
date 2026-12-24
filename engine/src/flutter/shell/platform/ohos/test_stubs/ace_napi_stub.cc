@@ -27,6 +27,7 @@ napi_extended_error_info g_error_info = {
 // registration is kept instead of only the latest one.
 constexpr size_t kMaxRegisteredNapiModules = 16;
 constexpr size_t kArrayBufferHandleTag = 6;
+constexpr size_t kUndefinedHandleTag = 7;
 constexpr size_t kMaxRecordedCallArgs = 8;
 
 struct NapiStubState {
@@ -189,7 +190,10 @@ napi_status napi_get_undefined(napi_env /*env*/, napi_value* result) {
   if (result == nullptr) {
     return napi_invalid_arg;
   }
-  *result = nullptr;
+  // Undefined must be distinguishable from the nullptr that stands for an
+  // unset or out-of-range slot, or the test cannot detect a missing argument.
+  *result =
+      flutter::testing::FakeHandle<napi_value, kUndefinedHandleTag>::get();
   return napi_ok;
 }
 
@@ -1131,8 +1135,11 @@ extern "C" size_t StubNapiLastCallArgCount(void) {
 }
 
 extern "C" napi_value StubNapiLastCallArgAt(size_t index) {
-  return index < kMaxRecordedCallArgs ? g_napi_stub.last_call_argv[index]
-                                      : nullptr;
+  // Only read indices the current call actually passed; slots beyond argc
+  // may still hold values recorded by an earlier call.
+  return (index < kMaxRecordedCallArgs && index < g_napi_stub.last_call_argc)
+             ? g_napi_stub.last_call_argv[index]
+             : nullptr;
 }
 
 extern "C" void StubNapiFailCbInfo(napi_status s) {

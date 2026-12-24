@@ -3598,6 +3598,7 @@ TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageDataArgumentIsUndefined) {
   const uint8_t* payload = reinterpret_cast<const uint8_t*>("data");
   napi_value undefined = nullptr;
   ASSERT_EQ(napi_get_undefined(FakeNapiEnv(), &undefined), napi_ok);
+  ASSERT_NE(undefined, nullptr);
   StubNapiSetRecordStrings(1);
   EXPECT_NO_FATAL_FAILURE({
     facade.FlutterViewHandlePlatformMessage(
