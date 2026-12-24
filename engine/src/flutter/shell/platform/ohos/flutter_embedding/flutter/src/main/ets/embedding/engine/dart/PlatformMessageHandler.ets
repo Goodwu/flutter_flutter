@@ -19,10 +19,9 @@ export interface PlatformMessageHandler {
    * @param channel - The channel name for the message
    * @param message - The message data as an ArrayBuffer
    * @param replyId - The reply ID for responding to the message
-   * @param messageData - Unused. Native used to pass a UTF-8 copy of the
-   *     payload here; it now passes `undefined` for every message and no
-   *     handler reads the argument. It will be marked deprecated in a later
-   *     interface update and stays in the signature only until then.
+   * @param messageData - Deprecated: nothing on the ArkTS side uses it. Native
+   *     passes `undefined` as a placeholder for every message; the argument
+   *     will be removed from the signature in a later interface update.
    */
   handleMessageFromDart(channel: String, message: ArrayBuffer, replyId: number, messageData: number): void;
 
