@@ -743,7 +743,9 @@ export default class FlutterNapi {
    * @param channel - The channel name for the message
    * @param message - The message data as an ArrayBuffer
    * @param replyId - The reply ID for responding to the message
-   * @param messageData - Additional message data
+   * @param messageData - Deprecated: nothing on the ArkTS side uses it. Native
+   *     passes `undefined` as a placeholder for every message; the argument
+   *     will be removed from the signature in a later interface update.
    */
   handlePlatformMessage(channel: string, message: ArrayBuffer, replyId: number, messageData: number): void {
     Log.d(TAG, "called handlePlatformMessage Channel: " + channel + ". Response ID: " + replyId);

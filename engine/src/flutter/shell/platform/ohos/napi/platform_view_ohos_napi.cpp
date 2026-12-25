@@ -100,15 +100,6 @@ napi_status CreatePlatformMessagePayload(napi_env env,
   return *result ? napi_ok : napi_generic_failure;
 }
 
-napi_status CreatePlatformMessageText(napi_env env,
-                                      fml::MallocMapping data,
-                                      napi_value* result) {
-  const char* text = data.GetSize() == 0
-                         ? ""
-                         : reinterpret_cast<const char*>(data.GetMapping());
-  return napi_create_string_utf8(env, text, data.GetSize(), result);
-}
-
 struct InspectorNodeBinding {
   napi_env env;
   int64_t shell_holder;
@@ -488,17 +479,13 @@ void PlatformViewOHOSNapi::FlutterViewHandlePlatformMessage(
     napi_close_handle_scope(env_, scope);
     return;
   }
-  if (message->hasData()) {
-    status = CreatePlatformMessageText(env_, message->releaseData(),
-                                       &callbackParam[kMessageDataIndex]);
-    if (status != napi_ok) {
-      FML_DLOG(ERROR) << "napi_create_string_utf8 err " << status;
-      napi_close_handle_scope(env_, scope);
-      return;
-    }
-  } else {
-    // Both absent arguments use the same JS undefined handle.
-    callbackParam[kMessageDataIndex] = callbackParam[kMessageIndex];
+  // The ArkTS receiver never reads the fourth argument, so the payload is
+  // not copied into a UTF-8 string for it. It is always JS undefined.
+  status = napi_get_undefined(env_, &callbackParam[kMessageDataIndex]);
+  if (status != napi_ok) {
+    FML_DLOG(ERROR) << "napi_get_undefined err " << status;
+    napi_close_handle_scope(env_, scope);
+    return;
   }
 
   status =

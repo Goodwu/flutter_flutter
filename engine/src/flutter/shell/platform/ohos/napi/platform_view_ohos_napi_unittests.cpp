@@ -248,6 +248,12 @@ locale MakeLocale(const char* language,
 
 constexpr napi_status kStubFailure = napi_generic_failure;
 
+// Positions in the raw ArkTS handlePlatformMessage callback (channel,
+// message, response id, message data) that FlutterViewHandlePlatformMessage
+// hands to napi_call_function.
+constexpr size_t kHandlePlatformMessageArgumentCount = 4;
+constexpr size_t kMessageDataArgument = 3;
+
 inline napi_env FakeNapiEnv() {
   return FakeHandle<napi_env>::get();
 }
@@ -2169,11 +2175,6 @@ TEST_F(PlatformViewOHOSNapiTest,
         7, std::make_unique<PlatformMessage>(
                "unittest/reach", fml::MallocMapping::Copy(payload, payload + 7),
                nullptr));
-    StubNapiFailCreateStringUtf8(kStubFailure, 1);
-    facade.FlutterViewHandlePlatformMessage(
-        7, std::make_unique<PlatformMessage>(
-               "unittest/reach", fml::MallocMapping::Copy(payload, payload + 7),
-               nullptr));
     StubNapiFailCreateInt64(kStubFailure);
     facade.FlutterViewHandlePlatformMessage(
         7, std::make_unique<PlatformMessage>(
@@ -3587,18 +3588,28 @@ TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageCreateInt64Failure) {
   EXPECT_EQ(StubNapiCallFunctionCount(), 0u);
 }
 
-TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageDataStringFailure) {
+// The ArkTS side never reads the fourth handlePlatformMessage argument, so
+// the payload is not copied into a UTF-8 string for it. Only the channel is
+// converted, and the argument is undefined as it is for a message without
+// data.
+TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageDataArgumentIsUndefined) {
   PlatformViewOHOSNapi::env_ = FakeNapiEnv();
   PlatformViewOHOSNapi facade(nullptr);
   const uint8_t* payload = reinterpret_cast<const uint8_t*>("data");
-  // Skip the first create_string_utf8 (channel), fail the second (data).
-  StubNapiFailCreateStringUtf8(kStubFailure, 1);
+  napi_value undefined = nullptr;
+  ASSERT_EQ(napi_get_undefined(FakeNapiEnv(), &undefined), napi_ok);
+  ASSERT_NE(undefined, nullptr);
+  StubNapiSetRecordStrings(1);
   EXPECT_NO_FATAL_FAILURE({
     facade.FlutterViewHandlePlatformMessage(
         1, std::make_unique<PlatformMessage>(
                "ch", fml::MallocMapping::Copy(payload, payload + 4), nullptr));
   });
-  EXPECT_EQ(StubNapiCallFunctionCount(), 0u);
+  EXPECT_EQ(StubNapiCallFunctionCount(), 1u);
+  ASSERT_EQ(StubNapiLastCallArgCount(), kHandlePlatformMessageArgumentCount);
+  EXPECT_EQ(StubNapiLastCallArgAt(kMessageDataArgument), undefined);
+  ASSERT_EQ(StubNapiRecordedStringCount(), 1u);
+  EXPECT_STREQ(StubNapiRecordedStringAt(0), "ch");
 }
 
 TEST_F(PlatformViewOHOSNapiTest, HandlePlatformMessageInvokeJsFailure) {
