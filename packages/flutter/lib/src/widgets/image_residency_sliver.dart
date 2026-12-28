@@ -45,6 +45,7 @@ class SliverImageResidency {
   final Map<RenderBox, ImageVisibility> _items = <RenderBox, ImageVisibility>{};
   final Map<RenderBox, double?> _childExtents = <RenderBox, double?>{};
   final Map<RenderBox, bool> _acceptedVisibility = <RenderBox, bool>{};
+  _RetainedItems? _retained;
   ImageResidencyBinding? _binding;
   bool _tracksItems = false;
   bool _needsLayoutRecheck = true;
@@ -98,6 +99,7 @@ class SliverImageResidency {
     _acceptedScrollOffset = null;
     _acceptedVisibility.clear();
     if (clearExtents) {
+      _retained = null;
       _extentsGeometry = null;
       _childExtents.clear();
     }
@@ -211,6 +213,7 @@ class SliverImageResidency {
     } else {
       initialMayBeVisible = true;
     }
+    _retained?.add(child);
     return _items[child] = ImageVisibility(mayBeVisible: initialMayBeVisible);
   }
 
@@ -229,6 +232,7 @@ class SliverImageResidency {
       case ImageVisibilityEvent.shown:
         if (_needsLayoutRecheck &&
             (_binding?.visibilitySources.every((ImageVisibility s) => s.mayBeVisible) ?? false)) {
+          _retained = null;
           ImageResidencyBatch.run(() {
             for (final MapEntry<RenderBox, ImageVisibility> entry in _items.entries) {
               if (identical(entry.key.parent, _renderObject)) {
@@ -242,13 +246,17 @@ class SliverImageResidency {
   }
 
   /// Marks the item facts as possibly outdated, without changing any visibility.
-  void markNeedsLayoutRecheck() => _needsLayoutRecheck = true;
+  void markNeedsLayoutRecheck() {
+    _retained = null;
+    _needsLayoutRecheck = true;
+  }
 
   /// Forgets a child that left the list.
   void forgetRenderBox(RenderObject? child) {
     _childExtents.remove(child);
     _acceptedVisibility.remove(child);
     final ImageVisibility? itemVisibility = _items.remove(child);
+    _retained?.remove(child);
     if (itemVisibility != null) {
       // A GlobalKey move can still attach the child's images elsewhere during
       // this frame; dispose the visibility source afterwards.
@@ -339,6 +347,24 @@ class SliverImageResidency {
         );
   }
 
+  // 3.47.9-dev: only index lists where even two layouts of candidates
+  // are smaller than the registered set. Keep the original logging counts.
+  void _forEachLayoutItem(void Function(RenderBox, ImageVisibility) visit) {
+    final _RetainedItems? retained = _retained;
+    if (retained == null) {
+      if (!kImageResidencyLogEnabled && _items.length > 2 * _acceptedVisibility.length) {
+        _retained = _RetainedItems(_items.keys, _acceptedVisibility.keys);
+      }
+    } else if (_items.length <= _acceptedVisibility.length) {
+      // Don't rebuild the index as the cache edge moves by one row.
+      _retained = null;
+    } else {
+      retained.forEachChange(_items, _acceptedVisibility, visit);
+      return;
+    }
+    _items.forEach(visit);
+  }
+
   void _commitAcceptedLayout() {
     final RenderViewportBase<ContainerParentDataMixin<RenderSliver>>? viewport = _viewport;
     if (!_tracksItems || viewport == null || !_renderObject.attached) {
@@ -374,11 +400,10 @@ class SliverImageResidency {
     var factCount = 0;
     var shown = 0;
     ImageResidencyBatch.run(() {
-      for (final MapEntry<RenderBox, ImageVisibility> entry in _items.entries) {
-        final RenderBox child = entry.key;
+      _forEachLayoutItem((RenderBox child, ImageVisibility visibility) {
         // A child removed or moved during layout no longer belongs to this list.
         if (!identical(child.parent, _renderObject)) {
-          continue;
+          return;
         }
         final bool mayBeVisible =
             _acceptedVisibility[child] ??
@@ -388,12 +413,12 @@ class SliverImageResidency {
               extentsAreCurrent: extentsAreCurrent,
               visibleExtent: visibleExtent,
             );
-        entry.value.setMayBeVisible(mayBeVisible);
+        visibility.setMayBeVisible(mayBeVisible);
         factCount += 1;
         if (mayBeVisible) {
           shown += 1;
         }
-      }
+      });
       _needsLayoutRecheck = false;
     });
     if (kImageResidencyLogEnabled && factCount > 0) {
@@ -426,5 +451,53 @@ class SliverImageResidency {
       }
     });
     _items.clear();
+  }
+}
+
+// Items outside both layouts are already hidden in the KeepAlive bucket.
+// Include newly registered items even if they left before the final layout.
+class _RetainedItems {
+  _RetainedItems(Iterable<RenderBox> items, Iterable<RenderBox> active) {
+    for (final child in items) {
+      _order[child] = _nextOrder++;
+    }
+    _pending.addAll(active);
+  }
+
+  final Map<RenderBox, int> _order = <RenderBox, int>{};
+  final Set<RenderBox> _pending = <RenderBox>{};
+  int _nextOrder = 0;
+
+  void add(RenderBox child) {
+    _order[child] = _nextOrder++;
+    _pending.add(child);
+  }
+
+  void remove(RenderObject? child) {
+    _order.remove(child);
+    _pending.remove(child);
+  }
+
+  void forEachChange(
+    Map<RenderBox, ImageVisibility> items,
+    Map<RenderBox, bool> active,
+    void Function(RenderBox, ImageVisibility) visit,
+  ) {
+    _pending.addAll(active.keys);
+    final changes = <RenderBox>[];
+    for (final RenderBox child in _pending) {
+      final ImageVisibility? visibility = items[child];
+      if (visibility != null && visibility.mayBeVisible != active[child]) {
+        changes.add(child);
+      }
+    }
+    _pending
+      ..clear()
+      ..addAll(active.keys);
+    // Keep the original registration order within the bridge batch.
+    changes.sort((a, b) => _order[a]!.compareTo(_order[b]!));
+    for (final child in changes) {
+      visit(child, items[child]!);
+    }
   }
 }
