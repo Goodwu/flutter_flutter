@@ -75,24 +75,6 @@ class _TextFieldSelectionGestureDetectorBuilder extends TextSelectionGestureDete
     _state._deviceKind = details.kind;
     super.onSingleTapUp(details);
   }
-
-  @override
-  void onSingleLongTapStart(LongPressStartDetails details) {
-    super.onSingleLongTapStart(details);
-    if (delegate.selectionEnabled) {
-      switch (Theme.of(_state.context).platform) {
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-          break;
-        case TargetPlatform.android:
-        case TargetPlatform.fuchsia:
-        case TargetPlatform.linux:
-        case TargetPlatform.windows:
-        case TargetPlatform.ohos:
-          Feedback.forLongPress(_state.context);
-      }
-    }
-  }
 }
 
 /// A Material Design text field.

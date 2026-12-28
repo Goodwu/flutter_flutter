@@ -2066,12 +2066,12 @@ class _CalendarDateRangePickerState extends State<_CalendarDateRangePicker> {
     switch (Theme.of(context).platform) {
       case TargetPlatform.android:
       case TargetPlatform.fuchsia:
+      case TargetPlatform.ohos:
         HapticFeedback.vibrate();
       case TargetPlatform.iOS:
       case TargetPlatform.linux:
       case TargetPlatform.macOS:
       case TargetPlatform.windows:
-      case TargetPlatform.ohos:
         break;
     }
   }
