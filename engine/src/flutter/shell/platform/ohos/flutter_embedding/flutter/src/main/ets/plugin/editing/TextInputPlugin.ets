@@ -616,8 +616,17 @@ class TextInputMethodHandlerImpl implements TextInputMethodHandler {
         this.textConfig.inputAttribute.textInputType = configuration.inputType.type;
         this.textConfig.inputAttribute.enterKeyType = configuration.inputAction as Any;
       }
-      if (deviceInfo.sdkApiVersion >= PLACEHOLDER_SUPPORT_API) {
+      // Re-attach is the only path to deliver updated placeholder to IME.
+      // updateAttribute() does NOT carry placeholder (IMF Configuration only has
+      // enterKeyType/inputPattern/consumeKeyEvents). If hintText changes during
+      // active pinyin composing, the composition will be interrupted — acceptable
+      // for now as hintText changes occur at field/page transitions, not mid-typing.
+      if (deviceInfo.sdkApiVersion >= PLACEHOLDER_SUPPORT_API &&
+        this.textConfig.inputAttribute.placeholder !== (configuration.autofill?.hintText ?? undefined)) {
         this.textConfig.inputAttribute.placeholder = configuration.autofill?.hintText ?? undefined;
+        if (this.isInputMethodAttached && this.keyboardStatus === inputMethod.KeyboardStatus.SHOW) {
+          this.attach(true);
+        }
       }
       if (configuration.autofill !== undefined) {
         this.updateAutofillConfigurationIfNeeded(configuration);
