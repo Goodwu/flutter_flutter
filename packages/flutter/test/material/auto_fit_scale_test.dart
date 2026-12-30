@@ -300,9 +300,12 @@ void main() {
   });
 }
 
-/// A stateful Column host (no Scaffold) whose item count grows via setState,
-/// used by the known-limitation test that inserts a Padding layer
-/// between AutoFitScale and the root Column.
+/// A stateful Column host (no Scaffold) whose item count grows via setState.
+///
+/// Reused by both AutoFitScale -> Column tests, which share the 100px row
+/// height and initial itemCount 3 premise:
+/// - the direct relay test (no intermediate layer, positive path), and
+/// - the known-limitation test (Padding layer in between, negative path).
 class _Scenario8Column extends StatefulWidget {
   const _Scenario8Column({super.key});
 
