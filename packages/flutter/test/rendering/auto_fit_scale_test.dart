@@ -587,4 +587,44 @@ void main() {
       expect(result.autoFit.layer, isNull);
     });
   });
+
+  group('RenderAutoFitScale — constraint relaxation geometry', () {
+    // Regression test for the Impeller full-screen background optimization:
+    // a child that sizes itself from constraints.smallest (e.g. a full-bleed
+    // Material) must keep the EXACT available height under tight viewport
+    // constraints. Shaving minHeight by the relaxation epsilon made such
+    // children shorter than the render target, defeating AsBackgroundColor's
+    // exact coverage containment check and adding a full-screen render pass
+    // per frame (RS frame rate regression on low-end devices).
+    test('minHeight-taking child keeps exact full height under tight constraints', () {
+      final child = RenderConstrainedBox(
+        additionalConstraints: const BoxConstraints.tightFor(width: 300.0),
+      );
+      final autoFit = RenderAutoFitScale(debugLabel: 'test');
+      autoFit.child = child;
+
+      layout(autoFit, constraints: const BoxConstraints.tightFor(width: 300.0, height: 600.0));
+
+      expect(autoFit.scale, equals(1.0));
+      expect(child.size, equals(const Size(300.0, 600.0)));
+      expect(autoFit.size, equals(const Size(300.0, 600.0)));
+    });
+
+    test('already non-tight constraints pass through unchanged', () {
+      final child = RenderConstrainedBox(
+        additionalConstraints: const BoxConstraints.tightFor(width: 300.0),
+      );
+      final autoFit = RenderAutoFitScale(debugLabel: 'test');
+      autoFit.child = child;
+
+      layout(
+        autoFit,
+        constraints: const BoxConstraints(minWidth: 100.0, maxWidth: 300.0, maxHeight: 600.0),
+      );
+
+      // Non-tight input: no relaxation is needed, the child sizes to
+      // constraints.smallest of the original constraints.
+      expect(child.size, equals(const Size(300.0, 0.0)));
+    });
+  });
 }
