@@ -66,10 +66,15 @@ void main() {
 
     final Scenario8HostState state = await pumpScenario8(tester, surface: const Size(360, 640));
 
+    final RenderAutoFitScale renderObject = tester.allRenderObjects
+        .whereType<RenderAutoFitScale>()
+        .first;
+
     // Toggle to 5 items: fits, no overflow, scaling active or not.
     state.setItemCount(5);
     await tester.pump();
     expect(tester.takeException(), isNull);
+    expect(renderObject.scale, equals(1.0));
 
     // Toggle to 6 items: real overflow (≈16px on a 360x640 surface with
     // 100px rows), scale is applied (release-only path via the test
@@ -77,16 +82,68 @@ void main() {
     state.setItemCount(6);
     await tester.pump();
     expect(tester.takeException(), isNull);
+    expect(renderObject.scale, lessThan(1.0));
+
+    // Toggle back to 3 items: the relayout notification must still reach
+    // RenderAutoFitScale after the shrink so the scale returns to 1.0.
+    // Keep debugScaleOverride active until after this assertion: without it
+    // the debug-only path clamps scale to 1.0 regardless of detection.
+    state.setItemCount(3);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(renderObject.scale, equals(1.0));
 
     // Reset the debug variables before the test body ends; _verifyInvariants
     // runs before addTearDown callbacks.
     RenderAutoFitScale.debugScaleOverride = null;
     debugDefaultTargetPlatformOverride = null;
+  });
 
-    // Toggle back to 3 items: scale returns to 1.0 without exceptions.
-    state.setItemCount(3);
+  testWidgets('direct AutoFitScale -> Column keeps re-detecting growth and shrink', (
+    WidgetTester tester,
+  ) async {
+    // Positive companion to the pinned limitation test: with no Scaffold and
+    // no intermediate deflate layer, the tight constraints are relayed to the
+    // root Column by object identity, so a setState-driven growth past the
+    // viewport must still reach RenderAutoFitScale and apply a scale < 1.0,
+    // and shrinking back must restore scale 1.0.
+    RenderAutoFitScale.debugScaleOverride = true;
+    addTearDown(() {
+      RenderAutoFitScale.debugScaleOverride = null;
+    });
+    await tester.binding.setSurfaceSize(const Size(360, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final hostKey = GlobalKey<_Scenario8ColumnState>();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: AutoFitScale(
+          debugLabel: 'direct-column',
+          child: _Scenario8Column(key: hostKey),
+        ),
+      ),
+    );
+
+    final RenderAutoFitScale renderObject = tester.allRenderObjects
+        .whereType<RenderAutoFitScale>()
+        .first;
+    expect(renderObject.scale, equals(1.0));
+
+    // Grow from 3 items (fits) to 8 items (800px > 600px viewport):
+    // scale = 600 / 800 = 0.75, clamped to minScaleFactor 0.85.
+    hostKey.currentState!.setItemCount(8);
     await tester.pump();
-    expect(tester.takeException(), isNull);
+    expect(renderObject.scale, lessThan(1.0));
+    expect(renderObject.scale, equals(0.85));
+
+    // Shrink back to 3 items: notification must still reach this node.
+    hostKey.currentState!.setItemCount(3);
+    await tester.pump();
+    expect(renderObject.scale, equals(1.0));
+
+    // Drain any debug overflow diagnostics reported along the way.
+    while (tester.takeException() != null) {}
   });
 
   testWidgets('does not scale a scrollable viewport when its list items overflow internally', (
