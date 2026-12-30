@@ -88,6 +88,197 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('does not scale a scrollable viewport when its list items overflow internally', (
+    WidgetTester tester,
+  ) async {
+    // A ListView resolves its own vertical overflow by scrolling; local
+    // Column overflows inside its items must NOT be treated as page-level
+    // overflow (which would wrap the whole scrollable in a TransformLayer).
+    //
+    // Force the release scaling path so this test fails if the visitor ever
+    // descends into the viewport: it would find the item Column overflow
+    // (20px) and scale to 600/620 ≈ 0.9677 instead of staying at 1.0.
+    RenderAutoFitScale.debugScaleOverride = true;
+    addTearDown(() {
+      RenderAutoFitScale.debugScaleOverride = null;
+    });
+    await tester.binding.setSurfaceSize(const Size(360, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: AutoFitScale(
+          debugLabel: 'scroll',
+          child: ListView(
+            children: const <Widget>[
+              _FixedItem(),
+              _FixedItem(),
+              _FixedItem(),
+              _FixedItem(),
+              _FixedItem(),
+              _FixedItem(),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final RenderAutoFitScale renderObject = tester.allRenderObjects
+        .whereType<RenderAutoFitScale>()
+        .first;
+
+    // The viewport fills maxHeight and the overflow-capacity gate passes,
+    // but the visitor must stop at the RenderViewportBase instead of
+    // descending into the item Columns: no page-level overflow is detected.
+    expect(renderObject.size.height, equals(600.0));
+    expect(renderObject.scale, equals(1.0));
+    // Each item's inner Column overflows by 20px — reported as the normal
+    // debug overflow diagnostics, not swallowed by AutoFitScaling. Drain
+    // them so the test binding ends clean.
+    var overflowDiagnostics = 0;
+    while (tester.takeException() != null) {
+      overflowDiagnostics++;
+    }
+    expect(overflowDiagnostics, greaterThan(0));
+  });
+
+  testWidgets(
+    'does not scale a SingleChildScrollView when a fixed-height child overflows internally',
+    (WidgetTester tester) async {
+      // SingleChildScrollView uses _RenderSingleChildViewport, which implements
+      // RenderAbstractViewport but does NOT extend RenderViewportBase. The
+      // visitor must stop at the RenderAbstractViewport interface; otherwise it
+      // descends into the Stack and finds the fixed-height item Column overflow
+      // (20px), scaling the whole scrollable to 600/620 ≈ 0.9677.
+      //
+      // The item gets an explicit width so its Column has non-zero width
+      // and the overflow is actually reported by RenderFlex.paint (a
+      // zero-width Flex returns early from paint without reporting).
+      RenderAutoFitScale.debugScaleOverride = true;
+      addTearDown(() {
+        RenderAutoFitScale.debugScaleOverride = null;
+      });
+      await tester.binding.setSurfaceSize(const Size(360, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: AutoFitScale(
+            debugLabel: 'single-child-scroll',
+            child: SingleChildScrollView(
+              child: Stack(children: <Widget>[SizedBox(width: 200.0, child: _FixedItem())]),
+            ),
+          ),
+        ),
+      );
+
+      final RenderAutoFitScale renderObject = tester.allRenderObjects
+          .whereType<RenderAutoFitScale>()
+          .first;
+
+      expect(renderObject.size.height, equals(600.0));
+      expect(renderObject.scale, equals(1.0));
+
+      // The inner Column really overflows by 20px and its debug
+      // diagnostic is reported (not swallowed by AutoFitScale);
+      // drain the pending overflow error so the binding ends clean.
+      var overflowDiagnostics = 0;
+      while (tester.takeException() != null) {
+        overflowDiagnostics++;
+      }
+      expect(overflowDiagnostics, greaterThan(0));
+    },
+  );
+
+  testWidgets('known limitation: growth below an intermediate deflate layer is not re-detected', (
+    WidgetTester tester,
+  ) async {
+    // Pinned behavior for the documented scope limitation: the tight-boundary
+    // suppression propagates by constraints-object identity. Padding (via
+    // constraints.deflate) hands its child a NEW tight constraints object
+    // (values also change), so the chain breaks and the Column becomes a tight
+    // relayout boundary. A page with NO Scaffold whose root Column only starts
+    // overflowing after setState then never reaches RenderAutoFitScale again.
+    //
+    // Note: pages wrapped in a Scaffold are unaffected (the Scaffold body
+    // constraints have minHeight = 0, i.e. non-tight), and a first-frame
+    // overflow is still detected. If a future change widens the propagation,
+    // this test should be updated to expect scaling.
+    RenderAutoFitScale.debugScaleOverride = true;
+    addTearDown(() {
+      RenderAutoFitScale.debugScaleOverride = null;
+    });
+    await tester.binding.setSurfaceSize(const Size(360, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final hostKey = GlobalKey<_Scenario8ColumnState>();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: AutoFitScale(
+          debugLabel: 'padding-growth',
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: _Scenario8Column(key: hostKey),
+          ),
+        ),
+      ),
+    );
+
+    final RenderAutoFitScale renderObject = tester.allRenderObjects
+        .whereType<RenderAutoFitScale>()
+        .first;
+    expect(renderObject.scale, equals(1.0));
+
+    // Grow from 3 items (fits) to 8 items (overflows the 600px viewport).
+    hostKey.currentState!.setItemCount(8);
+    await tester.pump();
+    expect(renderObject.scale, equals(1.0));
+
+    // Drain the Debug overflow diagnostics reported by the inner Column.
+    while (tester.takeException() != null) {}
+  });
+}
+
+/// A stateful Column host (no Scaffold) whose item count grows via setState,
+/// used by the known-limitation test that inserts a Padding layer
+/// between AutoFitScale and the root Column.
+class _Scenario8Column extends StatefulWidget {
+  const _Scenario8Column({super.key});
+
+  @override
+  State<_Scenario8Column> createState() => _Scenario8ColumnState();
+}
+
+class _Scenario8ColumnState extends State<_Scenario8Column> {
+  int itemCount = 3;
+  void setItemCount(int v) => setState(() => itemCount = v);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: List<Widget>.generate(
+        itemCount,
+        (int i) => SizedBox(height: 100, child: Text('row $i')),
+      ),
+    );
+  }
+}
+
+/// A fixed-height list item whose inner Column overflows by 20px.
+class _FixedItem extends StatelessWidget {
+  const _FixedItem();
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      height: 100.0,
+      child: Column(children: <Widget>[SizedBox(height: 60.0), SizedBox(height: 60.0)]),
+    );
+  }
 }
 
 /// Host for the scenario-8 style toggle test: a page whose [Column] grows and

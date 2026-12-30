@@ -5,8 +5,6 @@
 /// @docImport 'package:flutter/widgets.dart';
 library;
 
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math_64.dart' show Matrix4;
 
@@ -15,6 +13,7 @@ import 'flex.dart';
 import 'layer.dart';
 import 'object.dart';
 import 'proxy_box.dart';
+import 'viewport.dart';
 
 /// A render object that automatically scales its child to fit the available
 /// height.
@@ -30,6 +29,31 @@ class RenderAutoFitScale extends RenderProxyBox {
   /// Creates a render object that scales its child to fit.
   RenderAutoFitScale({double minScaleFactor = 0.85, this.debugLabel})
     : _minScaleFactor = minScaleFactor;
+
+  /// Tight constraints must NOT make the child its own relayout boundary:
+  /// subtree relayouts (e.g. setState adding list items) have to keep
+  /// reaching this node so it can re-detect vertical Flex overflow in later
+  /// frames. This node achieves that without perturbing the constraints
+  /// themselves (see the Step 1 comment in performLayout), so the child
+  /// subtree gets bit-identical geometry to a tree without this node.
+  ///
+  /// Known scope limitation: the suppression propagates by constraints-object
+  /// identity (`identical(constraints, parent._constraints)` in
+  /// RenderObject.layout). Intermediate nodes that build a NEW BoxConstraints
+  /// object before laying out their child — e.g. Padding / SafeArea /
+  /// Container(padding) via `deflate`, or an equal-value `copyWith` — break
+  /// the chain, so the child below them can again become a tight relayout
+  /// boundary and subtree relayouts stop there. For pages without a Scaffold
+  /// (which makes the body constraints non-tight) whose content grows past the
+  /// viewport only via setState (no first-frame overflow), no re-detection
+  /// happens in that case. This is intentional: the previous
+  /// `minHeight - 1e-3` relaxation covered those pages but perturbed
+  /// min-taker geometry and defeated Impeller's full-screen background
+  /// ClearColor optimization (~2.7ms extra GPU per frame on low-end devices).
+  /// See `test/material/auto_fit_scale_test.dart` for the pinned limitation
+  /// test.
+  @override
+  bool get childFormsRelayoutBoundaryUnderTightConstraints => false;
 
   /// A label used in debug logs to identify which page this AutoFitScale wraps.
   String? debugLabel;
@@ -81,25 +105,13 @@ class RenderAutoFitScale extends RenderProxyBox {
     return child?.getMaxIntrinsicHeight(width) ?? 0.0;
   }
 
-  // Mirrors the constraint relaxation performLayout applies in Step 1, so
-  // speculative (dry) baseline computation uses exactly the same constraints
-  // as the real layout and the two baselines stay consistent (checked by
-  // RenderBox._debugVerifyDryBaselines when debugCheckIntrinsicSizes is on).
-  BoxConstraints _relaxedConstraints(covariant BoxConstraints constraints) {
-    const relaxEpsilon = 1e-3;
-    return constraints.copyWith(minHeight: math.max(0.0, constraints.minHeight - relaxEpsilon));
-  }
-
   @override
   double? computeDryBaseline(covariant BoxConstraints constraints, TextBaseline baseline) {
     final RenderBox? child = this.child;
     if (child == null) {
       return null;
     }
-    if (!constraints.maxHeight.isFinite) {
-      return child.getDryBaseline(constraints, baseline);
-    }
-    return child.getDryBaseline(_relaxedConstraints(constraints), baseline);
+    return child.getDryBaseline(constraints, baseline);
   }
 
   @override
@@ -119,7 +131,7 @@ class RenderAutoFitScale extends RenderProxyBox {
     if (!constraints.maxHeight.isFinite) {
       return child!.getDryLayout(constraints);
     }
-    final Size dryChild = child!.getDryLayout(_relaxedConstraints(constraints));
+    final Size dryChild = child!.getDryLayout(constraints);
     if (dryChild.height >= constraints.maxHeight - precisionErrorTolerance) {
       // Fills (or would exceed) the available height — including a
       // silently-clipping Flex, which is clipped to maxHeight in dry
@@ -151,37 +163,25 @@ class RenderAutoFitScale extends RenderProxyBox {
       return;
     }
 
-    // Step 1 (measurement pass): Layout with minHeight nudged down by a
-    // tiny epsilon so the constraints stay non-tight (minHeight != maxHeight).
-    // Non-tight constraints keep the child of this node from becoming its
-    // own relayout boundary, so subtree relayout notifications (e.g.
-    // setState adding list items) keep reaching this node for re-detection
-    // in later frames. maxHeight stays exact so subtrees that size to the
-    // available height (e.g. viewports, MainAxisSize.max Columns) get the
-    // exact same geometry they would without this node in the tree; the
-    // epsilon only surfaces in minHeight, so getHeight-takers (e.g.
-    // full-height gesture detectors) shrink by an invisible 0.001px that
-    // has no observable effect on geometry or hit-testing. The child
-    // height overflow is still observable via RenderFlex.hasOverflow
-    // against the exact maxHeight.
-    //
-    // The epsilon value (1e-3, i.e. 1/1000 px) is chosen to be:
-    //  - large enough to survive the double rounding noise of the layout
-    //    and scaling arithmetic below (the constraints go through several
-    //    multiply/divide round-trips in Step 3; a smaller epsilon could
-    //    round away and silently make the constraints tight again);
-    //  - small enough to be invisible: at DPR >= 2 one logical pixel is
-    //    at least 2 physical pixels, so 0.001 px is roughly three orders
-    //    of magnitude below anything the rasterizer can display.
-    final BoxConstraints relaxedConstraints = _relaxedConstraints(constraints);
-    child.layout(relaxedConstraints, parentUsesSize: true);
+    // Step 1 (measurement pass): the constraints are handed to the child
+    // UNCHANGED so the subtree gets bit-identical geometry to a tree without
+    // this node (children that size to constraints.smallest, e.g. a
+    // full-bleed background Material, keep the exact available height —
+    // perturbing it by an epsilon used to defeat Impeller's full-screen
+    // AsBackgroundColor optimization). Subtree relayout notifications
+    // (e.g. setState adding list items) still keep reaching this node for
+    // re-detection in later frames: the
+    // childFormsRelayoutBoundaryUnderTightConstraints override stops tight
+    // constraints from making the subtree its own relayout boundary. The
+    // child height overflow is observable via RenderFlex.hasOverflow, and
+    // all overflow and size decisions below use the original maxHeight.
+    child.layout(constraints, parentUsesSize: true);
 
     final double? overflowAmount = _findRootVerticalFlexOverflow(child, maxHeight);
     final double naturalHeight = maxHeight + (overflowAmount ?? 0.0);
 
     // Step 2: No overflow — the child is already laid out with the
-    // (nudged) constraints that preserve minHeight semantics, so no
-    // additional layout pass is needed. If the child fills the available
+    // original constraints, so no additional layout pass is needed. If the child fills the available
     // height (the usual full-bleed route content case, or any child whose
     // overflow-free layout already clamps to maxHeight), keep sizing to
     // the available area. A genuinely smaller child keeps its own
@@ -220,7 +220,7 @@ class RenderAutoFitScale extends RenderProxyBox {
 
     // In non-release mode (debug/profile, or when not overridden by tests),
     // keep scale at 1.0 so overflow remains visible (red/yellow stripes).
-    // The child keeps the layout from Step 1 (minHeight preserved); the
+    // The child keeps the layout from Step 1 (original constraints); the
     // widget tree structure is identical between debug and release; only
     // the scaling action differs.
     if (!_shouldScale) {
@@ -237,8 +237,10 @@ class RenderAutoFitScale extends RenderProxyBox {
     // original minHeight. The larger maxHeight gives internal overflow
     // states (e.g. RenderFlex.hasOverflow) room to clear, and minHeight
     // keeps subtrees that rely on it from collapsing, keeping hit-testing
-    // correct. The constraint stays non-tight (maxHeight > minHeight) so
-    // this node keeps receiving subtree relayout notifications. The actual
+    // correct. Subtree relayout notifications reach this node regardless of
+    // whether the constraints are tight: the override of
+    // childFormsRelayoutBoundaryUnderTightConstraints suppresses tight
+    // boundaries in the subtree (see the Step 1 comment above). The actual
     // visual shrinking happens in paint().
     final double scaledMaxHeight = maxHeight / _scale;
     final double scaledMaxWidth = constraints.maxWidth / _scale;
@@ -267,6 +269,20 @@ class RenderAutoFitScale extends RenderProxyBox {
   /// Flexes are visited (e.g. a Stack or Row containing multiple Columns), so
   /// an overflow in any of them is detected.
   void _visitRootVerticalFlexes(RenderObject node, void Function(RenderFlex flex) visitor) {
+    if (node is RenderAbstractViewport) {
+      // Scrollables resolve their own vertical overflow by scrolling. A
+      // local Column overflow inside a list item is not a page-capacity
+      // overflow, and descending into the viewport would trigger page-level
+      // scaling for it — both wrong and costly (the resulting
+      // TransformLayer scales the whole scrollable and widens its culling).
+      //
+      // Use the RenderAbstractViewport interface rather than
+      // RenderViewportBase: scroll viewports that implement the interface
+      // directly (e.g. SingleChildScrollView's _RenderSingleChildViewport,
+      // ListWheelViewport, TwoDimensionalViewport) are not subclasses of
+      // RenderViewportBase and must stop the traversal too.
+      return;
+    }
     if (node is RenderFlex && node.direction == Axis.vertical) {
       visitor(node);
       return;

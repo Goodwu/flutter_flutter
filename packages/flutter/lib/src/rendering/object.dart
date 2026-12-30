@@ -2199,6 +2199,7 @@ abstract class RenderObject with DiagnosticableTreeMixin implements HitTestTarge
     assert(child.parentData != null);
     if (!(child._isRelayoutBoundary ?? true)) {
       child._isRelayoutBoundary = null;
+      child._isTightBoundarySuppressed = null;
     }
     child.parentData!.detach();
     child.parentData = null;
@@ -2588,6 +2589,13 @@ abstract class RenderObject with DiagnosticableTreeMixin implements HitTestTarge
 
   Constraints? _constraints;
 
+  // See the layout() method: set during layout, consulted by descendants.
+  // Whether this node must NOT become its own relayout boundary merely
+  // because its incoming constraints are tight (i.e. the boundary would
+  // otherwise form strictly below an AutoFitScale-like ancestor while that
+  // ancestor still needs to observe subtree relayouts).
+  bool? _isTightBoundarySuppressed;
+
   /// Verify that the object's constraints are being met. Override this function
   /// in a subclass to verify that your state matches the constraints object.
   /// This function is only called when asserts are enabled (i.e. in debug mode)
@@ -2848,7 +2856,35 @@ abstract class RenderObject with DiagnosticableTreeMixin implements HitTestTarge
       return true;
     }());
 
-    _isRelayoutBoundary = !parentUsesSize || sizedByParent || constraints.isTight || parent == null;
+    // A node under a RenderAutoFitScale-like origin must not become its own
+    // relayout boundary merely because its incoming constraints are tight.
+    // The suppression originates at nodes whose
+    // childFormsRelayoutBoundaryUnderTightConstraints returns false, and it
+    // propagates down while every intermediate parent hands its child the
+    // constraints object it received itself (pass-through nodes such as
+    // RenderProxyBox). A node that rewraps/tightens constraints for its
+    // children breaks the chain, exactly like an explicit loose constraint
+    // would, so local relayout subtrees keep their boundaries.
+    //
+    // Known limitation: identity propagation stops at any node that builds a
+    // new constraints object (deflate / copyWith / tighten / enforce), even
+    // when the values are equivalent. Pages without a Scaffold whose content
+    // sits under such a layer (e.g. Padding / SafeArea) therefore do not
+    // re-detect growth overflow below the first tight node. Keeping the
+    // identity check is deliberate: matching by value would not cover
+    // deflate (values change) and matching by `isTight` alone would suppress
+    // boundaries for intentionally fixed-height subtrees as well.
+    final RenderObject? parent = _parent;
+    _isTightBoundarySuppressed =
+        parent != null &&
+        (!parent.childFormsRelayoutBoundaryUnderTightConstraints ||
+            ((parent._isTightBoundarySuppressed ?? false) &&
+                identical(constraints, parent._constraints)));
+    _isRelayoutBoundary =
+        !parentUsesSize ||
+        sizedByParent ||
+        (constraints.isTight && !(_isTightBoundarySuppressed ?? false)) ||
+        parent == null;
     if (!_needsLayout && constraints == _constraints) {
       assert(() {
         // in case parentUsesSize changed since the last invocation, set size
@@ -2957,6 +2993,16 @@ abstract class RenderObject with DiagnosticableTreeMixin implements HitTestTarge
   /// [RenderBox.computeDryLayout].
   @protected
   bool get sizedByParent => false;
+
+  /// Whether a child laid out with tight constraints under this node should
+  /// become its own relayout boundary (the framework default). Subclasses
+  /// that must observe subtree relayouts under tight constraints override
+  /// this to return false, so relayout notifications keep reaching them.
+  ///
+  /// This does not alter the constraints handed to the child; it only
+  /// changes where [markNeedsLayout] stops propagating.
+  @protected
+  bool get childFormsRelayoutBoundaryUnderTightConstraints => true;
 
   /// {@template flutter.rendering.RenderObject.performResize}
   /// Updates the render objects size using only the constraints.
