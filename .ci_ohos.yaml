@@ -193,12 +193,6 @@ compilation_steps:
     args: ["flutter_flutter", "flutter_flutter/engine/src", "$TARGET_BRANCH", "flutter_flutter"]
     required: true
 
-  - name: Restoring Engine mTimes
-    script: ci/scripts/restore_engine_mtimes.sh
-    description: Restoring Engine Modification Times
-    args: ["flutter_flutter", "flutter_flutter/engine/src"]
-    required: true
-
   - name: Patch compiler color diagnostics
     script: ci/scripts/replace_in_file.sh
     description: Strip -fcolor-diagnostics from gn compiler config (platform cache skip trigger)
